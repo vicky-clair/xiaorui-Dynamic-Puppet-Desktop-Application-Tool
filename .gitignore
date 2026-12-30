@@ -1,0 +1,17 @@
+# Godot 4
+GodotProject/.godot/
+GodotProject/skins/**/*.import
+
+# .NET / C#
+**/bin/
+**/obj/
+**/TestResults/
+*.user
+*.suo
+.vs/
+
+# Build & Release Outputs
+Release/
+*.tmp
+*.bak
+*.log

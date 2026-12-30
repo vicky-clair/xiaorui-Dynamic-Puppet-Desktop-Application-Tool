@@ -1,0 +1,1019 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Godot;
+
+namespace FeitianDesktop
+{
+    public enum ChoreoPhase
+    {
+        IdleHover,
+        WhipPositioning,
+        WhipExtend,
+        WhipRetract,
+        WhipOopsReaction,
+        PickupFlyToIcon,
+        PickupGrabPause,
+        PickupCarryToSlot,
+        PickupPlacePause
+    }
+
+    /// <summary>
+    /// Root desktop companion orchestrator:
+    /// - Supports BOTH Photorealistic multi-pose 2.5D Dunhuang Feitian skins AND 3D .glb skins with 1-click hot-swap
+    /// - Screenshot 1 Choreography: Long translucent amber/celadon silk ribbons shoot horizontally across the screen to whip icons off
+    /// - Screenshot 2 Choreography: Fairy flies down to each fallen icon, grabs it in her outstretched hand, carries it back, and places it gently into its exact original desktop slot
+    /// - Strictly single-monitor for the fairy, behind all normal apps (never blocks work), zero duplicate icons, unobstructed taskbar-aware random landing
+    /// </summary>
+    public partial class MainDesktopOverlay : Node
+    {
+        private AppConfig _cfg;
+        private readonly Win32DesktopBridge _desktop = new();
+        private readonly GlobalHotkeyManager _hotkeys = new();
+        private readonly SkinManager _skins = new();
+        private readonly List<RealDesktopIcon> _realIcons = new();
+        private readonly List<DesktopIconBody> _fallenBodies = new();
+
+        private PhotorealFairy2D _fairy2D;
+        private Node2D _iconsLayer;
+        private WallpaperManager _wallpaper;
+        private MusicManager _music;
+        private TrayConsoleWindow _trayConsole;
+
+        private Rect2I _fullMonitorRect;
+        private Rect2I _monitorRect;
+        private float _safeMaxFloorY = 900f;
+        private bool _hasBottomTaskbar;
+        private int _bottomBarPx;
+
+        private DesktopIconBody _draggedBody;
+        private RealDesktopIcon _whipTargetIcon;
+        private DesktopIconBody _pickupTargetBody;
+
+        private ChoreoPhase _phase = ChoreoPhase.IdleHover;
+        private float _phaseTimer;
+        private bool _whipImpactFired;
+        private bool _isPaused;
+        private bool _isHidden;
+        private bool _isOccludedSleeping;
+
+        private Vector2 _fairyPos = new(1400f, 520f);
+        private Vector2 _fairyTargetPos = new(1400f, 520f);
+        private Vector2 _fairyVel = Vector2.Zero;
+        private float _fairyExtraTilt;
+        private bool _fairyFaceRight;
+
+        private string _lastWarningHint = "";
+        private float _patrolTimer;
+        private float _occlusionTimer;
+        private float _zOrderTimer;
+        private float _manualWakeTimer;
+        private float _autoRestoreCountdown = -1f;
+        private int _startupFrames;
+        private bool _layeredPassthroughReady;
+        private bool _wasRebinding;
+        private bool _iconScanInFlight;
+
+        public override void _Ready()
+        {
+            ulong t0 = Time.GetTicksMsec();
+            GetTree().Root.GuiEmbedSubwindows = false;
+
+            // Recover any desktop icons stranded offscreen by a prior crash/taskkill before scanning!
+            int recovered = _desktop.RecoverStrandedIconsFromLedger();
+            if (recovered > 0)
+                GD.Print($"[FeitianDesktop] Recovered {recovered} stranded desktop icon(s) from crash ledger.");
+
+            AppDomain.CurrentDomain.ProcessExit += (_, _) => _desktop.RestoreAllRealIcons(_monitorRect.Position);
+
+            _cfg = AppConfig.Load();
+            _skins.RefreshSkins();
+
+            _iconsLayer = GetNode<Node2D>("IconsCanvasLayer/IconsLayer");
+            var photorealLayer = GetNode<CanvasLayer>("PhotorealFairyLayer");
+            _fairy2D = new PhotorealFairy2D { Name = "PhotorealFairy2D" };
+            photorealLayer.AddChild(_fairy2D);
+
+            _wallpaper = new WallpaperManager { Name = "WallpaperManager" };
+            AddChild(_wallpaper);
+            _wallpaper.BindBridge(_desktop);
+
+            _music = new MusicManager { Name = "MusicManager" };
+            AddChild(_music);
+
+            ApplyActiveSkin(_cfg.ActiveSkinId);
+            ApplyTargetMonitor(_cfg.TargetScreenIndex, loadIconsSync: false);
+            _fairyPos = ClampFairyCenter(new Vector2(_monitorRect.Size.X * 0.78f, _monitorRect.Size.Y * 0.44f));
+            _fairyTargetPos = _fairyPos;
+
+            ApplyDesktopLayerWindow();
+
+            _trayConsole = new TrayConsoleWindow { Name = "TrayConsoleWindow" };
+            AddChild(_trayConsole);
+            _trayConsole.SetPreloadedAvatarSource(_fairy2D.IdleSourceImage, _cfg.ActiveSkinId);
+            _trayConsole.Initialize(_cfg, _hotkeys, _skins, _wallpaper);
+            WireConsoleEvents();
+            _wallpaper.OnGalleryStateChanged += () => _trayConsole.RefreshWallpaperUI();
+
+            // Kick off all heavy disk / Win32 Shell COM / MP3 / wallpaper I/O off the UI thread!
+            StartAsyncDesktopIconsScan();
+            _wallpaper.ApplyConfigAsync(_cfg, applyToDesktop: true);
+
+            if (!string.IsNullOrEmpty(_cfg.MusicFilePath))
+            {
+                _trayConsole.SetMusicStatus($"正在加载：{System.IO.Path.GetFileName(_cfg.MusicFilePath)}...");
+                _music.LoadMp3FileAsync(_cfg.MusicFilePath, _cfg.MusicLoop, _cfg.MusicVolumeLinear, autoPlay: true, (ok, msg) =>
+                {
+                    _trayConsole.SetMusicStatus(msg);
+                    _trayConsole.SyncMusicPlaying(_music.IsPlaying);
+                });
+            }
+
+            UpdateStatus();
+            GD.Print($"[FeitianDesktop] Fast Ready in {Time.GetTicksMsec() - t0}ms | Monitor={_monitorRect.Size.X}x{_monitorRect.Size.Y} | Skin={_cfg.ActiveSkinId}");
+        }
+
+        private void ApplyActiveSkin(string skinId)
+        {
+            var skin = _skins.FindById(skinId);
+            if (skin == null) return;
+            if (_fairy2D.LoadSkin(skin))
+            {
+                _cfg.ActiveSkinId = skin.Id;
+                _fairy2D.Visible = !_isHidden;
+                _fairy2D.SetDisplaySizeForScreen(new Vector2(_monitorRect.Size.X, _monitorRect.Size.Y));
+                _fairy2D.SetParticlesEnabled(_cfg.EnableParticles && !_isOccludedSleeping);
+            }
+        }
+
+        private void WireConsoleEvents()
+        {
+            _trayConsole.OnActionRequested += HandleAction;
+            _trayConsole.OnMonitorSelected += idx =>
+            {
+                _desktop.RestoreAllRealIcons(_monitorRect.Position);
+                ClearFallenBodies();
+                ResetToIdle();
+                _cfg.TargetScreenIndex = idx;
+                _cfg.Save();
+                ApplyTargetMonitor(idx, loadIconsSync: false);
+                StartAsyncDesktopIconsScan();
+                _fairyPos = ClampFairyCenter(new Vector2(_monitorRect.Size.X * 0.78f, _monitorRect.Size.Y * 0.44f));
+                _fairyTargetPos = _fairyPos;
+                UpdateStatus();
+            };
+            _trayConsole.OnSkinSelected += skinId =>
+            {
+                _cfg.ActiveSkinId = skinId;
+                _cfg.Save();
+                ApplyActiveSkin(skinId);
+                _trayConsole.SetPreloadedAvatarSource(_fairy2D.IdleSourceImage, _cfg.ActiveSkinId);
+                UpdateStatus();
+            };
+            _trayConsole.OnSkinsRefreshRequested += () =>
+            {
+                _skins.RefreshSkins();
+                _trayConsole.PopulateSkins(_skins);
+            };
+            _trayConsole.OnWallpaperConfigChanged += rescan => _wallpaper.ApplyConfig(_cfg, rescanFolders: rescan);
+            _trayConsole.OnWallpaperPrevRequested += () => _wallpaper.PreviousImage();
+            _trayConsole.OnWallpaperNextRequested += () => _wallpaper.NextImage();
+            _trayConsole.OnWallpaperRandomRequested += () => _wallpaper.RandomImage();
+            _trayConsole.OnWallpaperClearRequested += () => _wallpaper.ClearGallery();
+            _trayConsole.OnMp3ImportRequested += path =>
+            {
+                var (ok, msg) = _music.LoadMp3File(path, _cfg.MusicLoop, _cfg.MusicVolumeLinear, autoPlay: true);
+                if (ok) { _cfg.MusicFilePath = path; _cfg.Save(); }
+                _trayConsole.SetMusicStatus(msg);
+                _trayConsole.SyncMusicPlaying(_music.IsPlaying);
+                _trayConsole.ShowToast(ok ? $"🎵 {msg}" : $"⚠ {msg}");
+            };
+            _trayConsole.OnMusicPlayToggled += play =>
+            {
+                _music.SetPlaying(play);
+                _trayConsole.SyncMusicPlaying(_music.IsPlaying);
+            };
+            _trayConsole.OnMusicVolumeChanged += v => _music.SetVolumeLinear(v);
+            _trayConsole.OnMusicLoopChanged += loop => _music.SetLoop(loop);
+            _trayConsole.OnHotkeyRebound += ApplyHotkeyRebind;
+            _trayConsole.OnSafeQuitRequested += SafeQuit;
+        }
+
+        private int _iconScanGeneration;
+
+        private void ApplyTargetMonitor(int requestedIndex, bool loadIconsSync = true)
+        {
+            int count = DisplayServer.GetScreenCount();
+            int screenIdx = (requestedIndex >= 0 && requestedIndex < count) ? requestedIndex : DisplayServer.GetPrimaryScreen();
+            Vector2I monPos = DisplayServer.ScreenGetPosition(screenIdx);
+            Vector2I monSize = DisplayServer.ScreenGetSize(screenIdx);
+
+            Rect2I usable = DisplayServer.ScreenGetUsableRect(screenIdx);
+            Vector2I winPos = usable.Size.X > 200 && usable.Size.Y > 200 ? usable.Position : monPos;
+            Vector2I winSize = usable.Size.X > 200 && usable.Size.Y > 200 ? usable.Size : monSize;
+            if (winSize.X >= monSize.X && winSize.Y >= monSize.Y)
+                winSize.Y = monSize.Y - 2;
+
+            _fullMonitorRect = new Rect2I(monPos, monSize);
+            _monitorRect = new Rect2I(winPos, winSize);
+
+            DisplayServer.WindowSetPosition(winPos);
+            DisplayServer.WindowSetSize(winSize);
+            _fairy2D?.SetDisplaySizeForScreen(new Vector2(winSize.X, winSize.Y));
+
+            var floorInfo = _desktop.GetSafeUnobstructedFloor(_fullMonitorRect, _monitorRect);
+            _safeMaxFloorY = floorInfo.safeMaxY;
+            _hasBottomTaskbar = floorInfo.hasBottomTaskbar;
+            _bottomBarPx = floorInfo.bottomBarPx;
+
+            if (loadIconsSync)
+            {
+                _realIcons.Clear();
+                _realIcons.AddRange(_desktop.ReadRealDesktopIcons(_monitorRect));
+            }
+
+            if (_desktop.IsDesktopAutoArrangeEnabled())
+            {
+                _lastWarningHint = "检测到桌面已勾选“自动排列图标”！请桌面右键 → 查看 → 取消勾选“自动排列图标”，图标才能掉落";
+                _trayConsole?.SetDesktopWarning(_lastWarningHint);
+            }
+            else
+            {
+                _lastWarningHint = "";
+                _trayConsole?.SetDesktopWarning("");
+            }
+        }
+
+        private void StartAsyncDesktopIconsScan()
+        {
+            int gen = ++_iconScanGeneration;
+            _iconScanInFlight = true;
+            Rect2I rectCopy = _monitorRect;
+            // Dedicated STA thread ensures Windows Shell COM (IShellFolder) runs cleanly off the UI thread!
+            var thread = new System.Threading.Thread(() =>
+            {
+                var scanned = _desktop.ReadRealDesktopIcons(rectCopy);
+                Callable.From(() =>
+                {
+                    if (gen != _iconScanGeneration || !IsInstanceValid(this)) return;
+                    _iconScanInFlight = false;
+                    // Preserve IsKnockedDown for any icons currently fallen on screen
+                    var fallenLabels = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var fb in _fallenBodies)
+                        if (IsInstanceValid(fb) && !string.IsNullOrEmpty(fb.SourceIcon?.Label))
+                            fallenLabels.Add(fb.SourceIcon.Label);
+                    foreach (var item in scanned)
+                        if (!string.IsNullOrEmpty(item.Label) && fallenLabels.Contains(item.Label))
+                            item.IsKnockedDown = true;
+
+                    _realIcons.Clear();
+                    _realIcons.AddRange(scanned);
+                    if (_desktop.IsDesktopAutoArrangeEnabled())
+                    {
+                        _lastWarningHint = "检测到桌面已勾选“自动排列图标”！请桌面右键 → 查看 → 取消勾选“自动排列图标”，图标才能掉落";
+                        _trayConsole?.SetDesktopWarning(_lastWarningHint);
+                    }
+                    UpdateStatus();
+                }).CallDeferred();
+            })
+            {
+                IsBackground = true,
+                Name = "DesktopIconScanSTA"
+            };
+            if (OperatingSystem.IsWindows())
+                thread.SetApartmentState(System.Threading.ApartmentState.STA);
+            thread.Start();
+        }
+
+        private void ApplyDesktopLayerWindow()
+        {
+            DisplayServer.WindowSetFlag(DisplayServer.WindowFlags.Transparent, true);
+            DisplayServer.WindowSetFlag(DisplayServer.WindowFlags.Borderless, true);
+            DisplayServer.WindowSetFlag(DisplayServer.WindowFlags.AlwaysOnTop, false);
+            GetTree().Root.TransparentBg = true;
+            long hwnd = DisplayServer.WindowGetNativeHandle(DisplayServer.HandleType.WindowHandle, 0);
+            _desktop.ApplyDesktopLayerZOrder(hwnd);
+            _desktop.KeepBehindNormalApps(force: true);
+            Engine.MaxFps = 60;
+        }
+
+        public override void _Input(InputEvent ev)
+        {
+            if (ev is InputEventMouseButton mb && mb.ButtonIndex == MouseButton.Left)
+            {
+                if (mb.Pressed)
+                {
+                    Vector2 mp = GetViewport().GetMousePosition();
+                    for (int i = _fallenBodies.Count - 1; i >= 0; i--)
+                    {
+                        var body = _fallenBodies[i];
+                        if (!body.IsBeingCarried && body.ContainsScreenPoint(mp))
+                        {
+                            // Double-clicking even a fallen icon immediately launches/opens that app, file, or Shell folder (This PC / Recycle Bin)!
+                            if (mb.DoubleClick && !string.IsNullOrEmpty(body.SourceIcon?.FilePath))
+                            {
+                                string target = body.SourceIcon.FilePath;
+                                if (target.StartsWith("::", StringComparison.Ordinal))
+                                    OS.CreateProcess("explorer.exe", new[] { target });
+                                else if (System.IO.Path.IsPathFullyQualified(target) &&
+                                         (System.IO.File.Exists(target) || System.IO.Directory.Exists(target)))
+                                    OS.ShellOpen(target);
+                                return;
+                            }
+                            _draggedBody = body;
+                            _draggedBody.StartDrag(mp);
+                            break;
+                        }
+                    }
+                }
+                else if (_draggedBody != null)
+                {
+                    if (IsInstanceValid(_draggedBody)) _draggedBody.EndDrag();
+                    _draggedBody = null;
+                }
+            }
+        }
+
+        public override void _Process(double delta)
+        {
+            float dt = Mathf.Min((float)delta, 0.05f);
+
+            if (_manualWakeTimer > 0f) _manualWakeTimer -= dt;
+
+            // Release stale drag if node was freed or mouse button was released outside our overlay window!
+            if (_draggedBody != null)
+            {
+                if (!IsInstanceValid(_draggedBody))
+                    _draggedBody = null;
+                else if (!Input.IsMouseButtonPressed(MouseButton.Left))
+                {
+                    _draggedBody.EndDrag();
+                    _draggedBody = null;
+                }
+            }
+
+            // Only pause global hotkey polling while rebinding a key — sync key states right after rebind finishes!
+            bool rebinding = _trayConsole.IsRebinding;
+            if (!rebinding)
+            {
+                if (_wasRebinding) _hotkeys.SyncCurrentKeyStates(_cfg);
+                string action = _hotkeys.PollTriggeredAction(_cfg);
+                if (action != null) HandleAction(action);
+            }
+            _wasRebinding = rebinding;
+
+            // Wait 5 rendered frames before activating WS_EX_LAYERED|WS_EX_TRANSPARENT + LWA_ALPHA=255
+            // so Windows DWM composites per-pixel transparency cleanly (never blank!).
+            if (!_layeredPassthroughReady)
+            {
+                _startupFrames++;
+                if (_startupFrames >= 5)
+                {
+                    _desktop.FinalizeLayeredClickThrough();
+                    _layeredPassthroughReady = true;
+                    GD.Print("[FeitianDesktop] Layered click-through finalized (LWA_ALPHA=255)");
+                }
+            }
+            else
+            {
+                // Dynamic click-through over empty desktop / real icons; captures mouse ONLY over visible fallen icons
+                bool captureMouse = !_isHidden && _draggedBody != null && IsInstanceValid(_draggedBody);
+                if (!captureMouse && !_isHidden && _fallenBodies.Count > 0)
+                {
+                    Vector2 localMouse = _desktop.GetGlobalCursorPos() - new Vector2(_monitorRect.Position.X, _monitorRect.Position.Y);
+                    for (int i = 0; i < _fallenBodies.Count; i++)
+                    {
+                        var fb = _fallenBodies[i];
+                        if (IsInstanceValid(fb) && !fb.IsBeingCarried && fb.ContainsScreenPoint(localMouse))
+                        {
+                            captureMouse = true;
+                            break;
+                        }
+                    }
+                }
+                _desktop.SetClickThrough(!captureMouse);
+            }
+
+            _zOrderTimer += dt;
+            if (_zOrderTimer >= 1.2f)
+            {
+                _zOrderTimer = 0f;
+                _desktop.KeepBehindNormalApps(force: false);
+            }
+
+            _occlusionTimer += dt;
+            if (_occlusionTimer >= 0.5f)
+            {
+                _occlusionTimer = 0f;
+                bool allowSleep = _cfg.AutoSleepWhenOccluded && !_trayConsole.IsConsoleVisible && _manualWakeTimer <= 0f;
+                bool occluded = allowSleep && _desktop.IsTargetMonitorOccluded(_monitorRect, _trayConsole.ConsoleNativeWindowId);
+                if (occluded != _isOccludedSleeping)
+                {
+                    _isOccludedSleeping = occluded;
+                    _music.SetOccludedMute(occluded && _cfg.AutoMuteWhenOccluded);
+                    _fairy2D.SetParticlesEnabled(!occluded && _cfg.EnableParticles);
+                    UpdateStatus();
+                }
+            }
+
+            if (_isHidden || _isOccludedSleeping)
+            {
+                Engine.MaxFps = _trayConsole.IsConsoleVisible ? 30 : 12;
+                return;
+            }
+
+            Engine.MaxFps = (_fallenBodies.Count > 0 || _phase != ChoreoPhase.IdleHover) ? 60 : 30;
+
+            if (!_isPaused)
+                StepChoreography(dt);
+
+            _fairy2D.SetTransformState(_fairyPos, _fairyVel, _fairyFaceRight, dt, _fairyExtraTilt);
+        }
+
+        private void StepChoreography(float dt)
+        {
+            _phaseTimer += dt;
+            int restoreLimit = Mathf.Max(1, _cfg.AutoRestoreThreshold);
+            Vector2 prevPos = _fairyPos;
+
+            switch (_phase)
+            {
+                case ChoreoPhase.IdleHover:
+                {
+                    _fairy2D.SetPose(FairyPoseKind.Idle);
+                    _fairy2D.SetWhipRibbonState(false, Vector2.Zero, 0f);
+                    _fairy2D.SetPickupTether(false, Vector2.Zero);
+                    _fairyExtraTilt = 0f;
+
+                    // Keep fairy gracefully in the open right-side area, well clear of desktop icons on the left!
+                    Vector2 home = new(_monitorRect.Size.X * 0.78f, _monitorRect.Size.Y * 0.44f);
+                    _fairyTargetPos = ClampFairyCenter(home + new Vector2(Mathf.Sin(_phaseTimer * 0.50f) * 75f, Mathf.Cos(_phaseTimer * 0.65f) * 32f));
+                    _fairyPos = _fairyPos.Lerp(_fairyTargetPos, Mathf.Clamp(dt * 2.2f, 0f, 1f));
+                    _fairyFaceRight = false;
+
+                    if (_cfg.AutoPatrolEnabled)
+                    {
+                        int standingCount = 0;
+                        for (int i = 0; i < _realIcons.Count; i++)
+                            if (!_realIcons[i].IsKnockedDown) standingCount++;
+                        bool reachedBatchLimit = _fallenBodies.Count >= restoreLimit || (standingCount == 0 && _fallenBodies.Count > 0);
+                        if (reachedBatchLimit)
+                        {
+                            if (_autoRestoreCountdown < 0f)
+                            {
+                                _autoRestoreCountdown = Mathf.Max(1.0f, _cfg.RestoreWaitSeconds);
+                                UpdateStatus();
+                            }
+                            if (_draggedBody != null)
+                                _autoRestoreCountdown = Mathf.Max(_autoRestoreCountdown, 1.5f);
+                            else
+                            {
+                                _autoRestoreCountdown -= dt;
+                                if (_autoRestoreCountdown <= 0f)
+                                {
+                                    _autoRestoreCountdown = -1f;
+                                    StartSequentialPickup();
+                                }
+                            }
+                        }
+                        else
+                        {
+                            _autoRestoreCountdown = -1f;
+                            _patrolTimer += dt;
+                            if (_patrolTimer >= 4.2f)
+                            {
+                                _patrolTimer = 0f;
+                                StartRandomRibbonWhip();
+                            }
+                        }
+                    }
+                    break;
+                }
+
+                // === SCREENSHOT 1: Hover across the screen & shoot 3 long silk ribbons to whip target icon ===
+                case ChoreoPhase.WhipPositioning:
+                {
+                    if (_whipTargetIcon == null || _whipTargetIcon.IsKnockedDown) { ResetToIdle(); break; }
+                    _fairy2D.SetPose(FairyPoseKind.WhipStrike);
+                    _fairy2D.SetWhipRibbonState(false, Vector2.Zero, 0f);
+                    _fairy2D.SetPickupTether(false, Vector2.Zero);
+                    _fairyExtraTilt = ComputeGentleAimTilt(_fairyTargetPos, _whipTargetIcon.OriginalPos + new Vector2(24f, 24f));
+                    _fairyPos = _fairyPos.Lerp(_fairyTargetPos, Mathf.Clamp(dt * 5.2f, 0f, 1f));
+
+                    if (_fairyPos.DistanceTo(_fairyTargetPos) < 42f || _phaseTimer >= 1.25f)
+                    {
+                        _phase = ChoreoPhase.WhipExtend;
+                        _phaseTimer = 0f;
+                        _whipImpactFired = false;
+                        UpdateStatus();
+                    }
+                    break;
+                }
+
+                case ChoreoPhase.WhipExtend:
+                {
+                    if (_whipTargetIcon == null) { ResetToIdle(); break; }
+                    const float extendDur = 0.42f;
+                    float t = Mathf.Clamp(_phaseTimer / extendDur, 0f, 1f);
+                    float ease = 1f - Mathf.Pow(1f - t, 2.5f);
+                    Vector2 iconCenter = _whipTargetIcon.OriginalPos + new Vector2(24f, 24f);
+
+                    _fairy2D.SetPose(FairyPoseKind.WhipStrike);
+                    _fairy2D.SetWhipRibbonState(true, iconCenter, ease);
+                    _fairyExtraTilt = ComputeGentleAimTilt(_fairyPos, iconCenter);
+                    _fairyPos = _fairyPos.Lerp(ClampFairyCenter(_fairyTargetPos + new Vector2(_fairyFaceRight ? -20f : 20f, -8f)), Mathf.Clamp(dt * 6f, 0f, 1f));
+
+                    if (!_whipImpactFired && t >= 0.86f)
+                    {
+                        _whipImpactFired = true;
+                        Vector2 whipDir = (iconCenter - _fairyPos).Normalized();
+                        KnockDownIcon(_whipTargetIcon, whipDir * 290f + new Vector2(0f, -180f));
+                        _fairy2D.SpawnImpactBurst(iconCenter);
+                    }
+
+                    if (t >= 1f)
+                    {
+                        _phase = ChoreoPhase.WhipRetract;
+                        _phaseTimer = 0f;
+                    }
+                    break;
+                }
+
+                case ChoreoPhase.WhipRetract:
+                {
+                    const float retractDur = 0.45f;
+                    float t = Mathf.Clamp(_phaseTimer / retractDur, 0f, 1f);
+                    float ease = Mathf.Pow(1f - t, 1.8f);
+                    Vector2 iconCenter = _whipTargetIcon != null ? _whipTargetIcon.OriginalPos + new Vector2(24f, 24f) : _fairyPos + new Vector2(-400f, 0f);
+                    _fairy2D.SetWhipRibbonState(ease > 0.02f, iconCenter, ease);
+                    _fairyPos = _fairyPos.Lerp(_fairyTargetPos, Mathf.Clamp(dt * 3.5f, 0f, 1f));
+
+                    if (t >= 1f)
+                    {
+                        _fairy2D.SetWhipRibbonState(false, Vector2.Zero, 0f);
+                        // Transition into adorable "oops! I accidentally knocked it down!" reaction looking down at the fallen icon!
+                        _phase = ChoreoPhase.WhipOopsReaction;
+                        _phaseTimer = 0f;
+                        UpdateStatus();
+                    }
+                    break;
+                }
+
+                case ChoreoPhase.WhipOopsReaction:
+                {
+                    _fairy2D.SetPose(FairyPoseKind.OopsSurprised);
+                    _fairy2D.SetWhipRibbonState(false, Vector2.Zero, 0f);
+                    Vector2 lookPt = _fallenBodies.Count > 0
+                        ? _fallenBodies[^1].GlobalPosition
+                        : new Vector2(_monitorRect.Size.X * 0.35f, _safeMaxFloorY);
+                    _fairyFaceRight = lookPt.X > _fairyPos.X;
+                    _fairyExtraTilt = ComputeGentleAimTilt(_fairyPos, lookPt) * 1.15f;
+                    // Gentle startled hover recoil upward slightly while glancing sheepishly down at the rolling icon
+                    Vector2 oopsHover = ClampFairyCenter(_fairyTargetPos + new Vector2(0f, -18f));
+                    _fairyPos = _fairyPos.Lerp(oopsHover, Mathf.Clamp(dt * 3.0f, 0f, 1f));
+
+                    if (_phaseTimer >= 1.45f)
+                    {
+                        _whipTargetIcon = null;
+                        ResetToIdle();
+                    }
+                    break;
+                }
+
+                // === SCREENSHOT 2: Fly smoothly to each fallen icon, pick up & carry back while keeping BOTH fairy & icon 100% inside screen ===
+                case ChoreoPhase.PickupFlyToIcon:
+                {
+                    if (_pickupTargetBody == null || !IsInstanceValid(_pickupTargetBody) || _pickupTargetBody.IsBeingDragged)
+                    {
+                        StartNextPickupOrFinish();
+                        break;
+                    }
+
+                    _fairy2D.SetPose(FairyPoseKind.PickupReach);
+                    _fairy2D.SetWhipRibbonState(false, Vector2.Zero, 0f);
+
+                    Vector2 iconPos = _pickupTargetBody.GlobalPosition;
+                    _fairyFaceRight = iconPos.X > _monitorRect.Size.X * 0.65f;
+                    Vector2 handOff = _fairy2D.GetHandOffsetFromBodyCenter(_fairyFaceRight);
+                    _fairyTargetPos = ClampFairyCenter(iconPos - handOff);
+                    _fairyExtraTilt = ComputeGentleAimTilt(_fairyTargetPos, iconPos);
+
+                    _fairyPos = _fairyPos.Lerp(_fairyTargetPos, Mathf.Clamp(dt * 6.0f, 0f, 1f));
+                    _fairy2D.SetPickupTether(_fairyPos.DistanceTo(_fairyTargetPos) < 70f, iconPos);
+
+                    if (_fairyPos.DistanceTo(_fairyTargetPos) < 26f || _phaseTimer >= 1.50f)
+                    {
+                        _pickupTargetBody.AttachToFairyHand();
+                        _fairy2D.SpawnImpactBurst(iconPos);
+                        _phase = ChoreoPhase.PickupGrabPause;
+                        _phaseTimer = 0f;
+                    }
+                    break;
+                }
+
+                case ChoreoPhase.PickupGrabPause:
+                {
+                    if (_pickupTargetBody == null || !IsInstanceValid(_pickupTargetBody))
+                    {
+                        StartNextPickupOrFinish();
+                        break;
+                    }
+                    Vector2 handPos = ClampIconInsideScreen(_fairy2D.GetOutstretchedHandScreenPos());
+                    _pickupTargetBody.SetCarriedScreenPos(handPos, dt);
+                    _fairy2D.SetPickupTether(true, _pickupTargetBody.GlobalPosition);
+
+                    if (_phaseTimer >= 0.18f)
+                    {
+                        _phase = ChoreoPhase.PickupCarryToSlot;
+                        _phaseTimer = 0f;
+                    }
+                    break;
+                }
+
+                case ChoreoPhase.PickupCarryToSlot:
+                {
+                    if (_pickupTargetBody == null || !IsInstanceValid(_pickupTargetBody))
+                    {
+                        StartNextPickupOrFinish();
+                        break;
+                    }
+
+                    Vector2 slotPos = _pickupTargetBody.SourceIcon.OriginalPos + new Vector2(24f, 24f);
+                    _fairyFaceRight = slotPos.X > _monitorRect.Size.X * 0.65f;
+                    Vector2 handOff = _fairy2D.GetHandOffsetFromBodyCenter(_fairyFaceRight);
+                    _fairyTargetPos = ClampFairyCenter(slotPos - handOff);
+                    _fairyExtraTilt = ComputeGentleAimTilt(_fairyTargetPos, slotPos);
+
+                    _fairyPos = _fairyPos.Lerp(_fairyTargetPos, Mathf.Clamp(dt * 5.6f, 0f, 1f));
+                    float distToBodyTarget = _fairyPos.DistanceTo(_fairyTargetPos);
+                    // Blend smoothly from palm to exact original slot as fairy arrives so edge-row icons land accurately while fairy stays 100% on-screen!
+                    float snapBlend = Mathf.Clamp(1f - distToBodyTarget / 140f, 0f, 1f);
+                    Vector2 carryPos = ClampIconInsideScreen(_fairy2D.GetOutstretchedHandScreenPos().Lerp(slotPos, snapBlend * snapBlend));
+                    _pickupTargetBody.SetCarriedScreenPos(carryPos, dt);
+                    _fairy2D.SetPickupTether(true, _pickupTargetBody.GlobalPosition);
+
+                    if (distToBodyTarget < 24f || _phaseTimer >= 1.65f)
+                    {
+                        _pickupTargetBody.GlobalPosition = slotPos;
+                        _pickupTargetBody.Rotation = 0f;
+                        _fairy2D.SpawnImpactBurst(slotPos);
+                        _phase = ChoreoPhase.PickupPlacePause;
+                        _phaseTimer = 0f;
+                    }
+                    break;
+                }
+
+                case ChoreoPhase.PickupPlacePause:
+                {
+                    if (_pickupTargetBody != null && IsInstanceValid(_pickupTargetBody))
+                    {
+                        Vector2 slotPos = _pickupTargetBody.SourceIcon.OriginalPos + new Vector2(24f, 24f);
+                        _pickupTargetBody.SetCarriedScreenPos(slotPos, dt);
+                        _fairy2D.SetPickupTether(true, slotPos);
+                    }
+
+                    if (_phaseTimer >= 0.20f)
+                    {
+                        _fairy2D.SetPickupTether(false, Vector2.Zero);
+                        if (_pickupTargetBody != null && IsInstanceValid(_pickupTargetBody))
+                            _pickupTargetBody.CompleteHandPlacement();
+                        _pickupTargetBody = null;
+                        StartNextPickupOrFinish();
+                    }
+                    break;
+                }
+            }
+
+            _fairyVel = dt > 0.0001f ? (_fairyPos - prevPos) / dt : Vector2.Zero;
+        }
+
+        /// <summary>
+        /// Strict full-body screen boundary clamp: guarantees the fairy's crown, hands, skirt, and feet
+        /// are ALWAYS 100% inside the unobstructed monitor area (never too high, never too low, never clipped!).
+        /// </summary>
+        private Vector2 ClampFairyCenter(Vector2 p)
+        {
+            float padX = _fairy2D != null ? _fairy2D.SafeHalfWidth : 210f;
+            float padY = _fairy2D != null ? _fairy2D.SafeHalfHeight : 215f;
+            float maxX = Mathf.Max(padX + 10f, _monitorRect.Size.X - padX);
+            float safeBottom = Mathf.Min(_monitorRect.Size.Y - 12f, _safeMaxFloorY + 36f);
+            float maxY = Mathf.Max(padY + 10f, safeBottom - padY);
+            return new Vector2(Mathf.Clamp(p.X, padX, maxX), Mathf.Clamp(p.Y, padY, maxY));
+        }
+
+        private Vector2 ClampIconInsideScreen(Vector2 p)
+        {
+            return new Vector2(
+                Mathf.Clamp(p.X, 48f, Mathf.Max(60f, _monitorRect.Size.X - 48f)),
+                Mathf.Clamp(p.Y, 48f, Mathf.Max(60f, _safeMaxFloorY))
+            );
+        }
+
+        private float ComputeGentleAimTilt(Vector2 fairyPos, Vector2 targetPos)
+        {
+            Vector2 d = targetPos - fairyPos;
+            float rawAngle = Mathf.Atan2(d.Y, Mathf.Max(180f, Mathf.Abs(d.X)));
+            float signed = _fairyFaceRight ? rawAngle : -rawAngle;
+            return Mathf.Clamp(signed * 0.28f, -0.14f, 0.14f);
+        }
+
+        private void ReleaseCarriedPickupTarget()
+        {
+            if (_pickupTargetBody != null && IsInstanceValid(_pickupTargetBody))
+                _pickupTargetBody.DetachFromFairyHand();
+            _pickupTargetBody = null;
+        }
+
+        private void StartRandomRibbonWhip()
+        {
+            ReleaseCarriedPickupTarget();
+            var standing = new List<RealDesktopIcon>();
+            for (int i = 0; i < _realIcons.Count; i++)
+                if (!_realIcons[i].IsKnockedDown) standing.Add(_realIcons[i]);
+
+            if (standing.Count == 0)
+            {
+                // Only trigger a rescan if we have NO real icons and NO active fallen icons (never overwrite active icons with demo icons!)
+                if (_realIcons.Count == 0 && _fallenBodies.Count == 0 && !_iconScanInFlight)
+                    StartAsyncDesktopIconsScan();
+                return;
+            }
+
+            _whipTargetIcon = standing[(int)(GD.Randi() % standing.Count)];
+            Vector2 iconCenter = _whipTargetIcon.OriginalPos + new Vector2(24f, 24f);
+
+            // Keep wide horizontal separation between fairy and target icon (never overlapping icons!)
+            // Just like Screenshot 1: fairy floats far across the open space and shoots long sweeping silk ribbons!
+            bool placeOnLeft = iconCenter.X > _monitorRect.Size.X * 0.52f;
+            _fairyFaceRight = placeOnLeft;
+            float minGap = Mathf.Max(680f, _monitorRect.Size.X * 0.42f);
+            float desiredX = placeOnLeft
+                ? Mathf.Min(iconCenter.X - minGap, _monitorRect.Size.X * 0.22f)
+                : Mathf.Max(iconCenter.X + minGap, _monitorRect.Size.X * 0.78f);
+            float minMidY = _monitorRect.Size.Y * 0.30f;
+            float maxMidY = _monitorRect.Size.Y * 0.62f;
+            float desiredY = Mathf.Clamp(iconCenter.Y, minMidY, maxMidY);
+            _fairyTargetPos = ClampFairyCenter(new Vector2(desiredX, desiredY));
+
+            _phase = ChoreoPhase.WhipPositioning;
+            _phaseTimer = 0f;
+            _whipImpactFired = false;
+            UpdateStatus();
+        }
+
+        private void StartSequentialPickup()
+        {
+            _whipTargetIcon = null;
+            _autoRestoreCountdown = -1f;
+            _fairy2D.SetWhipRibbonState(false, Vector2.Zero, 0f);
+            StartNextPickupOrFinish();
+        }
+
+        private void StartNextPickupOrFinish()
+        {
+            ReleaseCarriedPickupTarget();
+            _pickupTargetBody = _fallenBodies.FirstOrDefault(b => IsInstanceValid(b) && !b.IsBeingDragged);
+            if (_pickupTargetBody != null)
+            {
+                _phase = ChoreoPhase.PickupFlyToIcon;
+                _phaseTimer = 0f;
+                UpdateStatus();
+            }
+            else
+            {
+                ResetToIdle();
+            }
+        }
+
+        private void ResetToIdle()
+        {
+            ReleaseCarriedPickupTarget();
+            if (_draggedBody != null && IsInstanceValid(_draggedBody)) _draggedBody.EndDrag();
+            _draggedBody = null;
+            _phase = ChoreoPhase.IdleHover;
+            _phaseTimer = 0f;
+            _patrolTimer = 0f;
+            _whipTargetIcon = null;
+            _fairy2D?.SetPose(FairyPoseKind.Idle);
+            _fairy2D?.SetWhipRibbonState(false, Vector2.Zero, 0f);
+            _fairy2D?.SetPickupTether(false, Vector2.Zero);
+            _fairyExtraTilt = 0f;
+            UpdateStatus();
+        }
+
+        private void KnockDownIcon(RealDesktopIcon icon, Vector2 initialVel)
+        {
+            if (!_desktop.HideRealIconAndVerifyEmpty(icon, _monitorRect))
+            {
+                _lastWarningHint = string.IsNullOrEmpty(_desktop.LastDesktopError)
+                    ? "桌面图标无法移出原位：请桌面右键 → 查看 → 取消勾选“自动排列图标”"
+                    : _desktop.LastDesktopError;
+                _trayConsole.SetDesktopWarning(_lastWarningHint);
+                UpdateStatus();
+                return;
+            }
+            _lastWarningHint = "";
+            _trayConsole.SetDesktopWarning("");
+            icon.IsKnockedDown = true;
+            _desktop.EnsureIconTexture(icon);
+
+            var body = new DesktopIconBody();
+            _iconsLayer.AddChild(body);
+            Vector2 vel = new(0f, Mathf.Clamp(initialVel.Y, -280f, -150f));
+
+            var floorInfo = _desktop.GetSafeUnobstructedFloor(_fullMonitorRect, _monitorRect);
+            _safeMaxFloorY = floorInfo.safeMaxY;
+            _hasBottomTaskbar = floorInfo.hasBottomTaskbar;
+            _bottomBarPx = floorInfo.bottomBarPx;
+
+            // Choose a guaranteed non-overlapping landing spot so fallen icons roll cleanly into empty desktop space!
+            Vector2 restSpot = FindNonOverlappingLandingSpot(icon.OriginalPos + new Vector2(24f, 24f));
+            body.Initialize(icon, vel, restSpot, _monitorRect.Size.X);
+            body.OnRestoreCompleted += b =>
+            {
+                _fallenBodies.Remove(b);
+                b.SourceIcon.IsKnockedDown = false;
+                _desktop.RestoreRealIcon(b.SourceIcon, _monitorRect.Position);
+                UpdateStatus();
+            };
+            _fallenBodies.Add(body);
+            UpdateStatus();
+        }
+
+        private void WakeUpImmediately(float seconds)
+        {
+            _manualWakeTimer = MathF.Max(_manualWakeTimer, seconds);
+            _isOccludedSleeping = false;
+            _isPaused = false;
+            if (_isHidden)
+            {
+                _isHidden = false;
+                _fairy2D.Visible = true;
+                _iconsLayer.Visible = true;
+            }
+            _music.SetOccludedMute(false);
+            _fairy2D.SetParticlesEnabled(_cfg.EnableParticles);
+        }
+
+        private void TriggerSweepNow()
+        {
+            WakeUpImmediately(10.0f);
+            StartRandomRibbonWhip();
+        }
+
+        private void TriggerRestoreSequence()
+        {
+            WakeUpImmediately(18.0f);
+            if (_fallenBodies.Count > 0)
+            {
+                _lastWarningHint = "";
+                _trayConsole.SetDesktopWarning("");
+                StartSequentialPickup();
+            }
+            else
+            {
+                _desktop.RestoreAllRealIcons(_monitorRect.Position);
+                _lastWarningHint = "当前桌面没有掉落的图标（如需体验，请先点“飘带扫落”）";
+                UpdateStatus();
+            }
+        }
+
+        private void HandleAction(string action)
+        {
+            switch (action)
+            {
+                case "TogglePause": _isPaused = !_isPaused; UpdateStatus(); break;
+                case "TriggerSweep": TriggerSweepNow(); break;
+                case "TriggerRestore": TriggerRestoreSequence(); break;
+                case "ToggleVisibility":
+                    _isHidden = !_isHidden;
+                    if (_isHidden && _draggedBody != null)
+                    {
+                        if (IsInstanceValid(_draggedBody)) _draggedBody.EndDrag();
+                        _draggedBody = null;
+                    }
+                    _fairy2D.Visible = !_isHidden;
+                    _iconsLayer.Visible = !_isHidden;
+                    UpdateStatus();
+                    break;
+                case "ToggleConsole": _trayConsole.ToggleConsole(); break;
+                case "RefreshParticles":
+                    _fairy2D.SetParticlesEnabled(_cfg.EnableParticles && !_isOccludedSleeping);
+                    break;
+            }
+        }
+
+        private void ApplyHotkeyRebind(string actionKey, HotkeyBinding b)
+        {
+            switch (actionKey)
+            {
+                case "TogglePause": _cfg.TogglePause = b; break;
+                case "TriggerSweep": _cfg.TriggerSweep = b; break;
+                case "TriggerRestore": _cfg.TriggerRestore = b; break;
+                case "ToggleVisibility": _cfg.ToggleVisibility = b; break;
+                case "ToggleConsole": _cfg.ToggleConsole = b; break;
+            }
+            _cfg.Save();
+            _hotkeys.SyncCurrentKeyStates(_cfg);
+        }
+
+        private void ClearFallenBodies()
+        {
+            ReleaseCarriedPickupTarget();
+            _draggedBody = null;
+            foreach (var b in _fallenBodies.ToList())
+                if (IsInstanceValid(b)) b.QueueFree();
+            _fallenBodies.Clear();
+        }
+
+        /// <summary>
+        /// Searches open spots in the lower unobstructed desktop band and picks one that NEVER overlaps
+        /// any standing Windows desktop icon, any other fallen icon, or the fairy herself!
+        /// </summary>
+        private Vector2 FindNonOverlappingLandingSpot(Vector2 originCenter)
+        {
+            float iconMaxY = Mathf.Max(220f, _safeMaxFloorY - 28f);
+            float minY = Mathf.Max(200f, iconMaxY - (_hasBottomTaskbar ? 195f : 220f));
+            float wideMinY = Mathf.Max(180f, _monitorRect.Size.Y * 0.52f);
+            float minX = 72f;
+            float maxX = Mathf.Max(minX + 100f, _monitorRect.Size.X - 72f);
+
+            var occupied = new List<Vector2>(_realIcons.Count + _fallenBodies.Count);
+            foreach (var ri in _realIcons)
+                if (!ri.IsKnockedDown) occupied.Add(ri.OriginalPos + new Vector2(24f, 24f));
+            foreach (var fb in _fallenBodies)
+                if (IsInstanceValid(fb)) occupied.Add(fb.TargetRestSpot);
+
+            Vector2 bestSpot = new(Mathf.Clamp(originCenter.X + 280f, minX, maxX), iconMaxY - 40f);
+            float bestScore = -1e9f;
+
+            for (int attempt = 0; attempt < 160; attempt++)
+            {
+                float cx = (float)GD.RandRange(minX, maxX);
+                float cy = attempt < 110
+                    ? (float)GD.RandRange(minY, iconMaxY)
+                    : (float)GD.RandRange(wideMinY, iconMaxY);
+                var cand = new Vector2(cx, cy);
+
+                float minDist = 9999f;
+                for (int i = 0; i < occupied.Count; i++)
+                {
+                    float d = cand.DistanceTo(occupied[i]);
+                    if (d < minDist) minDist = d;
+                }
+
+                // Strongly forbid overlapping any standing desktop icon or other fallen icon (< 92px = heavy penalty!)
+                float overlapPenalty = minDist < 92f ? -(92f - minDist) * 14f - 450f : 0f;
+                float clearScore = Mathf.Min(minDist, 150f) * 4.2f;
+                float lowerBandBonus = cy >= minY ? 45f : 0f;
+                float rollDist = Mathf.Abs(cx - originCenter.X);
+                float rollPreference = -Mathf.Abs(rollDist - 360f) * 0.10f;
+                float fairyClear = cand.DistanceTo(_fairyPos) < 230f ? -180f : 0f;
+                float score = overlapPenalty + clearScore + lowerBandBonus + rollPreference + fairyClear;
+
+                if (score > bestScore)
+                {
+                    bestScore = score;
+                    bestSpot = cand;
+                }
+            }
+            return bestSpot;
+        }
+
+        private string PhaseDisplayName() => _phase switch
+        {
+            ChoreoPhase.IdleHover => "凌空悬停",
+            ChoreoPhase.WhipPositioning or ChoreoPhase.WhipExtend or ChoreoPhase.WhipRetract => "长飘带横扫打落",
+            ChoreoPhase.WhipOopsReaction => "哎呀不小心打掉了~",
+            ChoreoPhase.PickupFlyToIcon or ChoreoPhase.PickupGrabPause => "飞往地面拾取图标",
+            ChoreoPhase.PickupCarryToSlot or ChoreoPhase.PickupPlacePause => "亲手送回原位",
+            _ => "运行中"
+        };
+
+        private void UpdateStatus()
+        {
+            string state = _isHidden ? "已隐藏" : (_isOccludedSleeping ? "遮挡休眠(12fps)" : (_isPaused ? "已暂停" : PhaseDisplayName()));
+            int limit = Mathf.Max(1, _cfg.AutoRestoreThreshold);
+            string restoreHint = _autoRestoreCountdown >= 0f ? " (即将亲手捡回)" : "";
+            string extra = string.IsNullOrEmpty(_lastWarningHint) ? "" : $"\n提示: {_lastWarningHint}";
+            _trayConsole.SetStatus($"状态: {state} | 显示器: {_monitorRect.Size.X}x{_monitorRect.Size.Y} | 图标: {_realIcons.Count} | 掉落: {_fallenBodies.Count}/{limit}{restoreHint}{extra}");
+            bool isWhipping = _phase == ChoreoPhase.WhipPositioning || _phase == ChoreoPhase.WhipExtend || _phase == ChoreoPhase.WhipRetract;
+            bool isPickingUp = _phase == ChoreoPhase.PickupFlyToIcon || _phase == ChoreoPhase.PickupGrabPause || _phase == ChoreoPhase.PickupCarryToSlot || _phase == ChoreoPhase.PickupPlacePause;
+            _trayConsole.SyncFairyState(_isPaused, _isHidden, _isOccludedSleeping, _fallenBodies.Count, limit, PhaseDisplayName(), isWhipping, isPickingUp);
+        }
+
+        private void SafeQuit()
+        {
+            _desktop.RestoreAllRealIcons(_monitorRect.Position);
+            GetTree().Quit();
+        }
+
+        public override void _Notification(int what)
+        {
+            if (what == NotificationWMCloseRequest || what == NotificationPredelete)
+                _desktop.RestoreAllRealIcons(_monitorRect.Position);
+        }
+
+        public override void _ExitTree() => _desktop.RestoreAllRealIcons(_monitorRect.Position);
+    }
+}
