@@ -129,5 +129,22 @@ namespace FeitianDesktopFairy.Tests
                 if (System.IO.Directory.Exists(dir)) System.IO.Directory.Delete(dir, true);
             }
         }
+
+        [Theory]
+        [InlineData(1280f, 720f)]
+        [InlineData(1366f, 768f)]
+        [InlineData(1920f, 1080f)]
+        [InlineData(2560f, 1600f)]
+        [InlineData(3440f, 1440f)]
+        public void PhotorealFairy2D_ComputeDisplaySizeForScreen_FitsSmallLaptopsAndLargeDisplays(float w, float h)
+        {
+            float size = PhotorealFairy2D.ComputeDisplaySizeForScreen(new Godot.Vector2(w, h));
+            Assert.InRange(size, 180f, 410f);
+            float safeHalfW = size * 0.54f + 16f;
+            float safeHalfH = size * 0.54f + 18f;
+            // Fairy full bounding box (with crown/ribbons/bobbing) must stay well under 45% of screen width & height
+            Assert.True(safeHalfW * 2f < w * 0.48f, $"Width {safeHalfW * 2f} too wide for {w}x{h}");
+            Assert.True(safeHalfH * 2f < h * 0.48f, $"Height {safeHalfH * 2f} too tall for {w}x{h}");
+        }
     }
 }

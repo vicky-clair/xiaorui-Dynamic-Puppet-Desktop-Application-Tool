@@ -74,8 +74,8 @@ namespace FeitianDesktop
 
         public Vector2 ScreenPosition => _pos;
         public float DisplaySize => _displaySize;
-        public float SafeHalfWidth => _displaySize * 0.48f + 16f;
-        public float SafeHalfHeight => _displaySize * 0.49f + 18f;
+        public float SafeHalfWidth => _displaySize * 0.54f + 16f;
+        public float SafeHalfHeight => _displaySize * 0.54f + 18f;
         public bool IsLoaded => _texIdle != null;
 
         public override void _Ready()
@@ -160,10 +160,17 @@ namespace FeitianDesktop
             return img.Load(absPath) == Error.Ok ? img : null;
         }
 
+        public static float ComputeDisplaySizeForScreen(Vector2 screenSize)
+        {
+            // 同时按屏幕高度与宽度等比缩放，确保 13~16 寸笔记本（含高 DPI 缩放）下仙女比例优雅且绝不超出屏幕边界
+            float byH = screenSize.Y * 0.27f;
+            float byW = screenSize.X * 0.20f;
+            return Mathf.Clamp(Mathf.Min(byH, byW), 180f, 410f);
+        }
+
         public void SetDisplaySizeForScreen(Vector2 screenSize)
         {
-            // Balanced graceful size (~29% of usable screen height, capped 300..420px) so crown-to-toe always has ample headroom
-            _displaySize = Mathf.Clamp(screenSize.Y * 0.29f, 300f, 420f);
+            _displaySize = ComputeDisplaySizeForScreen(screenSize);
             UpdateSpriteScale();
         }
 

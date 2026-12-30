@@ -777,12 +777,14 @@ namespace FeitianDesktop
         }
 
         /// <summary>
-        /// 精确探测目标显示器底部是否存在可见任务栏，返回局部坐标系下不遮挡图标的安全落地 Y 上限。
+        /// 精确探测目标显示器底部是否存在可见任务栏，综合 Win32 rcWork、AppBar 与高 DPI 缩放系数，
+        /// 返回局部坐标系下确保掉落图标 100% 不被底部状态栏遮挡的安全落地 Y 上限。
         /// </summary>
-        public (float safeMaxY, bool hasBottomTaskbar, int bottomBarPx) GetSafeUnobstructedFloor(Rect2I fullMonitorRect, Rect2I windowRect)
+        public (float safeMaxY, bool hasBottomTaskbar, int bottomBarPx) GetSafeUnobstructedFloor(Rect2I fullMonitorRect, Rect2I windowRect, float dpiScale = 1.0f)
         {
             int bottomBarPx = 0;
             bool hasBottomBar = false;
+            float scale = Math.Clamp(dpiScale, 1.0f, 3.0f);
 
             // 1. Check Win32 MonitorInfo rcMonitor vs rcWork on this exact monitor
             var centerPt = new POINT { X = fullMonitorRect.Position.X + fullMonitorRect.Size.X / 2, Y = fullMonitorRect.Position.Y + fullMonitorRect.Size.Y / 2 };
@@ -811,7 +813,7 @@ namespace FeitianDesktop
                 if (barOverlapX > 100)
                 {
                     int barH = Math.Max(0, fullMonitorRect.End.Y - abd.rc.Top);
-                    if (barH > 4 && barH < 240)
+                    if (barH > 4 && barH < 320)
                     {
                         bottomBarPx = Math.Max(bottomBarPx, barH);
                         hasBottomBar = true;
@@ -819,21 +821,28 @@ namespace FeitianDesktop
                 }
             }
 
-            // Compute absolute screen Y of unobstructed bottom edge, then convert to local window Y
+            // 3. Also compare Godot usable windowRect vs fullMonitorRect (covers per-monitor DPI scaling on 13~16" laptops!)
+            int usableDiff = fullMonitorRect.End.Y - windowRect.End.Y;
+            if (usableDiff > 4)
+            {
+                bottomBarPx = Math.Max(bottomBarPx, usableDiff);
+                hasBottomBar = true;
+            }
+
+            // Convert unobstructed bottom edge into local window coordinates and apply DPI-aware icon clearance
             int unobstructedScreenBottom = fullMonitorRect.End.Y - bottomBarPx;
-            float localBottom = unobstructedScreenBottom - windowRect.Position.Y;
-            // Reserve 44px margin so a 48x48 rotated icon sits 100% completely clear of the taskbar/bottom edge!
-            float extraClearance = hasBottomBar ? 52f : 42f;
-            float safeMaxY = Math.Clamp(localBottom - extraClearance, 160f, windowRect.Size.Y - 42f);
+            float localBottom = Math.Min(windowRect.Size.Y, unobstructedScreenBottom - windowRect.Position.Y);
+            // A 48x48 rotated icon has ~34px half-diagonal; reserve generous DPI-aware clearance above the taskbar!
+            float extraClearance = hasBottomBar ? MathF.Max(64f, 44f * scale + 24f) : MathF.Max(48f, 38f * scale + 12f);
+            float safeMaxY = Math.Clamp(localBottom - extraClearance, 120f, Math.Max(120f, windowRect.Size.Y - extraClearance));
             return (safeMaxY, hasBottomBar, bottomBarPx);
         }
 
         /// <summary>
-        /// Applies wallpapers across ALL connected Windows monitors using the native IDesktopWallpaper COM API:
-        /// - SyncAll: identical image on every active monitor
-        /// - Independent: distinct image on each active monitor (e.g., primary landscape + secondary portrait)
-        /// - SpanAcross: single image spanning across all monitors (DWPOS_SPAN)
-        /// - PrimaryOnly: updates ONLY the primary monitor (0,0), leaving secondary monitors untouched
+        /// 使用 Windows 原生 IDesktopWallpaper COM 接口应用壁纸：
+        /// - 单屏笔记本自动避免误用 DWPOS_SPAN 跨屏拉伸；
+        /// - 在 SetWallpaper 前后均调用 SetPosition，确保 Windows 10/11 正确按所选模式适配屏幕边界不溢出；
+        /// - 异常时自动回退至全局设置或 SystemParametersInfoW。
         /// </summary>
         public int ApplyMultiMonitorWallpaper(
             WallpaperMultiScreenMode multiMode,
@@ -844,19 +853,6 @@ namespace FeitianDesktop
             try
             {
                 dwp = (IDesktopWallpaper)new DesktopWallpaperClass();
-                int pos = multiMode == WallpaperMultiScreenMode.SpanAcross
-                    ? DWPOS_SPAN
-                    : fitMode switch
-                    {
-                        WallpaperFitMode.Cover => DWPOS_FILL,
-                        WallpaperFitMode.Contain => DWPOS_FIT,
-                        WallpaperFitMode.Stretch => DWPOS_STRETCH,
-                        WallpaperFitMode.Center => DWPOS_CENTER,
-                        WallpaperFitMode.Span => DWPOS_SPAN,
-                        _ => DWPOS_FIT
-                    };
-                dwp.SetPosition(pos);
-
                 uint total = dwp.GetMonitorDevicePathCount();
                 var activeMonitors = new List<(string id, RECT rect, bool isPrimary)>();
                 for (uint i = 0; i < total; i++)
@@ -873,39 +869,68 @@ namespace FeitianDesktop
                     catch { /* disconnected monitor slot */ }
                 }
 
+                // Single-screen laptops must NEVER apply DWPOS_SPAN (causes severe edge overflow!)
+                bool effectiveSpan = (multiMode == WallpaperMultiScreenMode.SpanAcross || fitMode == WallpaperFitMode.Span) && activeMonitors.Count > 1;
+                int pos = effectiveSpan
+                    ? DWPOS_SPAN
+                    : fitMode switch
+                    {
+                        WallpaperFitMode.Cover => DWPOS_FILL,
+                        WallpaperFitMode.Contain => DWPOS_FIT,
+                        WallpaperFitMode.Stretch => DWPOS_STRETCH,
+                        WallpaperFitMode.Center => DWPOS_CENTER,
+                        WallpaperFitMode.Span => DWPOS_FIT, // Safe fallback on single monitor
+                        _ => DWPOS_FIT
+                    };
+
+                // Clean dark background for letterbox areas in Contain (适应) mode
+                try { dwp.SetBackgroundColor(0x00141212); } catch { }
+                dwp.SetPosition(pos);
+
                 if (activeMonitors.Count == 0)
                 {
-                    string fallbackPath = getImagePathForSlot(0);
-                    if (!string.IsNullOrEmpty(fallbackPath) && File.Exists(fallbackPath))
+                    string fallbackPath = NormalizeFullPath(getImagePathForSlot(0));
+                    if (!string.IsNullOrEmpty(fallbackPath))
+                    {
                         dwp.SetWallpaper(null, fallbackPath);
+                        dwp.SetPosition(pos);
+                    }
                     return 1;
                 }
 
-                if (multiMode == WallpaperMultiScreenMode.SpanAcross)
+                if (effectiveSpan)
                 {
-                    string spanPath = getImagePathForSlot(0);
-                    if (!string.IsNullOrEmpty(spanPath) && File.Exists(spanPath))
+                    string spanPath = NormalizeFullPath(getImagePathForSlot(0));
+                    if (!string.IsNullOrEmpty(spanPath))
+                    {
                         dwp.SetWallpaper(null, spanPath);
+                        dwp.SetPosition(DWPOS_SPAN);
+                    }
                     return activeMonitors.Count;
                 }
 
-                if (multiMode == WallpaperMultiScreenMode.PrimaryOnly)
+                if (multiMode == WallpaperMultiScreenMode.PrimaryOnly || activeMonitors.Count == 1)
                 {
                     var prim = activeMonitors.Find(m => m.isPrimary);
                     string targetId = string.IsNullOrEmpty(prim.id) ? activeMonitors[0].id : prim.id;
-                    string primPath = getImagePathForSlot(0);
-                    if (!string.IsNullOrEmpty(primPath) && File.Exists(primPath))
-                        dwp.SetWallpaper(targetId, primPath);
+                    string primPath = NormalizeFullPath(getImagePathForSlot(0));
+                    if (!string.IsNullOrEmpty(primPath))
+                    {
+                        try { dwp.SetWallpaper(targetId, primPath); }
+                        catch { dwp.SetWallpaper(null, primPath); }
+                        dwp.SetPosition(pos);
+                    }
                     return 1;
                 }
 
                 if (multiMode == WallpaperMultiScreenMode.SyncAll)
                 {
-                    string sharedPath = getImagePathForSlot(0);
-                    if (!string.IsNullOrEmpty(sharedPath) && File.Exists(sharedPath))
+                    string sharedPath = NormalizeFullPath(getImagePathForSlot(0));
+                    if (!string.IsNullOrEmpty(sharedPath))
                     {
                         foreach (var m in activeMonitors)
                             dwp.SetWallpaper(m.id, sharedPath);
+                        dwp.SetPosition(pos);
                     }
                     return activeMonitors.Count;
                 }
@@ -913,18 +938,18 @@ namespace FeitianDesktop
                 // Independent (每屏独立): assign a distinct wallpaper to EVERY connected monitor!
                 for (int slot = 0; slot < activeMonitors.Count; slot++)
                 {
-                    string slotPath = getImagePathForSlot(slot);
-                    if (!string.IsNullOrEmpty(slotPath) && File.Exists(slotPath))
+                    string slotPath = NormalizeFullPath(getImagePathForSlot(slot));
+                    if (!string.IsNullOrEmpty(slotPath))
                         dwp.SetWallpaper(activeMonitors[slot].id, slotPath);
                 }
+                dwp.SetPosition(pos);
                 return activeMonitors.Count;
             }
             catch (Exception ex)
             {
-                GD.PrintErr($"[Win32DesktopBridge] IDesktopWallpaper error: {ex.Message}");
-                // Fallback to SystemParametersInfoW for primary monitor
-                string p = getImagePathForSlot(0);
-                if (!string.IsNullOrEmpty(p) && File.Exists(p))
+                AppLogger.Warn($"IDesktopWallpaper error: {ex.Message}");
+                string p = NormalizeFullPath(getImagePathForSlot(0));
+                if (!string.IsNullOrEmpty(p))
                 {
                     const uint SPI_SETDESKWALLPAPER = 0x0014;
                     try { SystemParametersInfoW(SPI_SETDESKWALLPAPER, 0, p, 0x03); } catch { }
@@ -935,6 +960,13 @@ namespace FeitianDesktop
             {
                 SafeReleaseCom(dwp);
             }
+        }
+
+        private static string NormalizeFullPath(string p)
+        {
+            if (string.IsNullOrWhiteSpace(p) || !File.Exists(p)) return "";
+            try { return Path.GetFullPath(p); }
+            catch { return p; }
         }
 
         private IntPtr FindDesktopListView()

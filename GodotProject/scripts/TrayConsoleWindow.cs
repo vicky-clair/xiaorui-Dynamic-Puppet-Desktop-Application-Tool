@@ -314,10 +314,12 @@ namespace FeitianDesktop
         private void CreateConsoleWindowHost()
         {
             int primary = DisplayServer.GetPrimaryScreen();
-            Vector2I scrPos = DisplayServer.ScreenGetPosition(primary);
-            Vector2I scrSize = DisplayServer.ScreenGetSize(primary);
-            int targetH = Math.Clamp(scrSize.Y - 110, 620, 796);
-            Vector2I winSize = new(618, targetH);
+            Rect2I usable = DisplayServer.ScreenGetUsableRect(primary);
+            Vector2I scrPos = usable.Size.X > 200 ? usable.Position : DisplayServer.ScreenGetPosition(primary);
+            Vector2I scrSize = usable.Size.X > 200 ? usable.Size : DisplayServer.ScreenGetSize(primary);
+            int targetW = Math.Clamp(scrSize.X - 60, 500, 618);
+            int targetH = Math.Clamp(scrSize.Y - 60, 520, 796);
+            Vector2I winSize = new(targetW, targetH);
             Vector2I centerPos = scrPos + (scrSize - winSize) / 2;
 
             _consoleWin = new Window
@@ -325,7 +327,7 @@ namespace FeitianDesktop
                 Name = "FeitianConsoleWindow",
                 Title = "敦煌飞天桌面精灵 — 控制台",
                 Size = winSize,
-                MinSize = new Vector2I(540, 560),
+                MinSize = new Vector2I(480, 480),
                 Position = centerPos,
                 Visible = true,
                 Transient = false,

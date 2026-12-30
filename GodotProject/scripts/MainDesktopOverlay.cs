@@ -41,6 +41,7 @@ namespace FeitianDesktop
 
         private Rect2I _fullMonitorRect;
         private Rect2I _monitorRect;
+        private float _dpiScale = 1.0f;
         private float _safeMaxFloorY = 900f;
         private bool _hasBottomTaskbar;
         private int _bottomBarPx;
@@ -150,7 +151,9 @@ namespace FeitianDesktop
 
             ApplyActiveSkin(_cfg.ActiveSkinId);
             ApplyTargetMonitor(_cfg.TargetScreenIndex, loadIconsSync: false);
-            _fairyPos = ClampFairyCenter(new Vector2(_monitorRect.Size.X * 0.78f, _monitorRect.Size.Y * 0.44f));
+            GetViewport().SizeChanged += OnViewportSizeChanged;
+            Vector2 initCanvas = GetEffectiveCanvasSize();
+            _fairyPos = ClampFairyCenter(new Vector2(initCanvas.X * 0.78f, initCanvas.Y * 0.44f));
             _fairyTargetPos = _fairyPos;
 
             ApplyDesktopLayerWindow();
@@ -189,7 +192,7 @@ namespace FeitianDesktop
             {
                 _cfg.ActiveSkinId = skin.Id;
                 _fairy2D.Visible = !_isHidden;
-                _fairy2D.SetDisplaySizeForScreen(new Vector2(_monitorRect.Size.X, _monitorRect.Size.Y));
+                _fairy2D.SetDisplaySizeForScreen(GetEffectiveCanvasSize());
                 _fairy2D.SetParticlesEnabled(_cfg.EnableParticles && !_isOccludedSleeping);
             }
         }
@@ -206,7 +209,8 @@ namespace FeitianDesktop
                 _cfg.Save();
                 ApplyTargetMonitor(idx, loadIconsSync: false);
                 if (!_cfg.VisualOnlyMode) StartAsyncDesktopIconsScan();
-                _fairyPos = ClampFairyCenter(new Vector2(_monitorRect.Size.X * 0.78f, _monitorRect.Size.Y * 0.44f));
+                Vector2 monCanvas = GetEffectiveCanvasSize();
+                _fairyPos = ClampFairyCenter(new Vector2(monCanvas.X * 0.78f, monCanvas.Y * 0.44f));
                 _fairyTargetPos = _fairyPos;
                 UpdateStatus();
             };
@@ -267,10 +271,14 @@ namespace FeitianDesktop
 
             DisplayServer.WindowSetPosition(winPos);
             DisplayServer.WindowSetSize(winSize);
-            _fairy2D?.SetDisplaySizeForScreen(new Vector2(winSize.X, winSize.Y));
+            _dpiScale = Mathf.Clamp(DisplayServer.ScreenGetDpi(screenIdx) / 96f, 1.0f, 3.0f);
 
-            var floorInfo = _desktop.GetSafeUnobstructedFloor(_fullMonitorRect, _monitorRect);
-            _safeMaxFloorY = floorInfo.safeMaxY;
+            // Sync with actual visible viewport dimensions so high-DPI 13~16" laptops NEVER overshoot screen bounds!
+            Vector2 canvasSize = GetEffectiveCanvasSize();
+            _fairy2D?.SetDisplaySizeForScreen(canvasSize);
+
+            var floorInfo = _desktop.GetSafeUnobstructedFloor(_fullMonitorRect, _monitorRect, _dpiScale);
+            _safeMaxFloorY = Mathf.Min(floorInfo.safeMaxY, Mathf.Max(120f, canvasSize.Y - Mathf.Max(60f, 44f * _dpiScale + 20f)));
             _hasBottomTaskbar = floorInfo.hasBottomTaskbar;
             _bottomBarPx = floorInfo.bottomBarPx;
 
@@ -464,9 +472,14 @@ namespace FeitianDesktop
                 int count = DisplayServer.GetScreenCount();
                 int idx = (_cfg.TargetScreenIndex >= 0 && _cfg.TargetScreenIndex < count) ? _cfg.TargetScreenIndex : DisplayServer.GetPrimaryScreen();
                 Rect2I curFull = new(DisplayServer.ScreenGetPosition(idx), DisplayServer.ScreenGetSize(idx));
-                if (curFull != _fullMonitorRect)
+                Rect2I curUsable = DisplayServer.ScreenGetUsableRect(idx);
+                float curDpiScale = Mathf.Clamp(DisplayServer.ScreenGetDpi(idx) / 96f, 1.0f, 3.0f);
+                bool topologyChanged = curFull != _fullMonitorRect
+                    || (curUsable.Size.X > 200 && curUsable.Size.Y > 200 && (curUsable.Position != _monitorRect.Position || Mathf.Abs(curUsable.Size.Y - _monitorRect.Size.Y) > 4))
+                    || Mathf.Abs(curDpiScale - _dpiScale) > 0.05f;
+                if (topologyChanged)
                 {
-                    AppLogger.Info($"Display topology changed: {_fullMonitorRect} -> {curFull}");
+                    AppLogger.Info($"Display topology/DPI changed: {_fullMonitorRect} -> {curFull}, usable={curUsable}, dpiScale={curDpiScale:F2}");
                     _desktop.RestoreAllRealIcons(_monitorRect.Position);
                     ClearFallenBodies();
                     ResetToIdle();
@@ -530,8 +543,11 @@ namespace FeitianDesktop
                     _fairyExtraTilt = 0f;
 
                     // Keep fairy gracefully in the open right-side area, well clear of desktop icons on the left!
-                    Vector2 home = new(_monitorRect.Size.X * 0.78f, _monitorRect.Size.Y * 0.44f);
-                    _fairyTargetPos = ClampFairyCenter(home + new Vector2(Mathf.Sin(_phaseTimer * 0.50f) * 75f, Mathf.Cos(_phaseTimer * 0.65f) * 32f));
+                    Vector2 idleCanvas = GetEffectiveCanvasSize();
+                    Vector2 home = new(idleCanvas.X * 0.78f, idleCanvas.Y * 0.44f);
+                    float swayX = Mathf.Min(75f, idleCanvas.X * 0.045f);
+                    float swayY = Mathf.Min(32f, idleCanvas.Y * 0.032f);
+                    _fairyTargetPos = ClampFairyCenter(home + new Vector2(Mathf.Sin(_phaseTimer * 0.50f) * swayX, Mathf.Cos(_phaseTimer * 0.65f) * swayY));
                     _fairyPos = _fairyPos.Lerp(_fairyTargetPos, Mathf.Clamp(dt * 2.2f, 0f, 1f));
                     _fairyFaceRight = false;
 
@@ -649,7 +665,7 @@ namespace FeitianDesktop
                     _fairy2D.SetWhipRibbonState(false, Vector2.Zero, 0f);
                     Vector2 lookPt = _fallenBodies.Count > 0
                         ? _fallenBodies[^1].GlobalPosition
-                        : new Vector2(_monitorRect.Size.X * 0.35f, _safeMaxFloorY);
+                        : new Vector2(GetEffectiveCanvasSize().X * 0.35f, _safeMaxFloorY);
                     _fairyFaceRight = lookPt.X > _fairyPos.X;
                     _fairyExtraTilt = ComputeGentleAimTilt(_fairyPos, lookPt) * 1.15f;
                     // Gentle startled hover recoil upward slightly while glancing sheepishly down at the rolling icon
@@ -677,7 +693,7 @@ namespace FeitianDesktop
                     _fairy2D.SetWhipRibbonState(false, Vector2.Zero, 0f);
 
                     Vector2 iconPos = _pickupTargetBody.GlobalPosition;
-                    _fairyFaceRight = iconPos.X > _monitorRect.Size.X * 0.65f;
+                    _fairyFaceRight = iconPos.X > GetEffectiveCanvasSize().X * 0.65f;
                     Vector2 handOff = _fairy2D.GetHandOffsetFromBodyCenter(_fairyFaceRight);
                     _fairyTargetPos = ClampFairyCenter(iconPos - handOff);
                     _fairyExtraTilt = ComputeGentleAimTilt(_fairyTargetPos, iconPos);
@@ -723,7 +739,7 @@ namespace FeitianDesktop
                     }
 
                     Vector2 slotPos = _pickupTargetBody.SourceIcon.OriginalPos + new Vector2(24f, 24f);
-                    _fairyFaceRight = slotPos.X > _monitorRect.Size.X * 0.65f;
+                    _fairyFaceRight = slotPos.X > GetEffectiveCanvasSize().X * 0.65f;
                     Vector2 handOff = _fairy2D.GetHandOffsetFromBodyCenter(_fairyFaceRight);
                     _fairyTargetPos = ClampFairyCenter(slotPos - handOff);
                     _fairyExtraTilt = ComputeGentleAimTilt(_fairyTargetPos, slotPos);
@@ -772,23 +788,59 @@ namespace FeitianDesktop
         }
 
         /// <summary>
-        /// Strict full-body screen boundary clamp: guarantees the fairy's crown, hands, skirt, and feet
-        /// are ALWAYS 100% inside the unobstructed monitor area (never too high, never too low, never clipped!).
+        /// 响应高 DPI 笔记本或窗口尺寸异步完成同步事件，即时重算仙女缩放比例、底部安全线与当前位置边界。
+        /// </summary>
+        private void OnViewportSizeChanged()
+        {
+            if (_fairy2D == null) return;
+            Vector2 canvasSize = GetEffectiveCanvasSize();
+            _fairy2D.SetDisplaySizeForScreen(canvasSize);
+            var floorInfo = _desktop.GetSafeUnobstructedFloor(_fullMonitorRect, _monitorRect, _dpiScale);
+            _safeMaxFloorY = Mathf.Min(floorInfo.safeMaxY, Mathf.Max(120f, canvasSize.Y - Mathf.Max(60f, 44f * _dpiScale + 20f)));
+            _hasBottomTaskbar = floorInfo.hasBottomTaskbar;
+            _bottomBarPx = floorInfo.bottomBarPx;
+            _fairyPos = ClampFairyCenter(_fairyPos);
+            _fairyTargetPos = ClampFairyCenter(_fairyTargetPos);
+        }
+
+        /// <summary>
+        /// 返回当前实际可见的画布尺寸（取显示器可用区与 Godot Viewport 实际可见尺寸的较小值），
+        /// 防止 13~16 寸高 DPI 笔记本在窗口尺寸同步期间出现坐标溢出。
+        /// </summary>
+        private Vector2 GetEffectiveCanvasSize()
+        {
+            Vector2 monSz = new(_monitorRect.Size.X, _monitorRect.Size.Y);
+            var vp = GetViewport();
+            if (vp != null)
+            {
+                Vector2 vpSz = vp.GetVisibleRect().Size;
+                if (vpSz.X > 200f && vpSz.Y > 200f)
+                    return new Vector2(Mathf.Min(monSz.X, vpSz.X), Mathf.Min(monSz.Y, vpSz.Y));
+            }
+            return monSz;
+        }
+
+        /// <summary>
+        /// 严格全身屏幕边界约束：确保仙女头冠、双臂飘带与双脚在任何分辨率/高 DPI 笔记本上都 100% 处于任务栏之上的可见区域内。
         /// </summary>
         private Vector2 ClampFairyCenter(Vector2 p)
         {
-            float padX = _fairy2D != null ? _fairy2D.SafeHalfWidth : 210f;
-            float padY = _fairy2D != null ? _fairy2D.SafeHalfHeight : 215f;
-            float maxX = Mathf.Max(padX + 10f, _monitorRect.Size.X - padX);
-            float safeBottom = Mathf.Min(_monitorRect.Size.Y - 12f, _safeMaxFloorY + 36f);
-            float maxY = Mathf.Max(padY + 10f, safeBottom - padY);
+            Vector2 canvas = GetEffectiveCanvasSize();
+            float padX = _fairy2D != null ? _fairy2D.SafeHalfWidth : 180f;
+            float padY = _fairy2D != null ? _fairy2D.SafeHalfHeight : 180f;
+            padX = Mathf.Min(padX, canvas.X * 0.44f);
+            padY = Mathf.Min(padY, canvas.Y * 0.44f);
+            float maxX = Mathf.Max(padX + 4f, canvas.X - padX);
+            float safeBottom = Mathf.Min(canvas.Y - 12f, _safeMaxFloorY);
+            float maxY = Mathf.Max(padY + 4f, safeBottom - padY);
             return new Vector2(Mathf.Clamp(p.X, padX, maxX), Mathf.Clamp(p.Y, padY, maxY));
         }
 
         private Vector2 ClampIconInsideScreen(Vector2 p)
         {
+            Vector2 canvas = GetEffectiveCanvasSize();
             return new Vector2(
-                Mathf.Clamp(p.X, 48f, Mathf.Max(60f, _monitorRect.Size.X - 48f)),
+                Mathf.Clamp(p.X, 48f, Mathf.Max(60f, canvas.X - 48f)),
                 Mathf.Clamp(p.Y, 48f, Mathf.Max(60f, _safeMaxFloorY))
             );
         }
@@ -827,17 +879,16 @@ namespace FeitianDesktop
             _whipTargetIcon = standing[(int)(GD.Randi() % standing.Count)];
             Vector2 iconCenter = _whipTargetIcon.OriginalPos + new Vector2(24f, 24f);
 
-            // Keep wide horizontal separation between fairy and target icon (never overlapping icons!)
-            // Just like Screenshot 1: fairy floats far across the open space and shoots long sweeping silk ribbons!
-            bool placeOnLeft = iconCenter.X > _monitorRect.Size.X * 0.52f;
+            Vector2 canvas = GetEffectiveCanvasSize();
+            bool placeOnLeft = iconCenter.X > canvas.X * 0.52f;
             _fairyFaceRight = placeOnLeft;
-            float minGap = Mathf.Max(680f, _monitorRect.Size.X * 0.42f);
+            float minGap = Mathf.Clamp(canvas.X * 0.36f, 260f, 680f);
             float desiredX = placeOnLeft
-                ? Mathf.Min(iconCenter.X - minGap, _monitorRect.Size.X * 0.22f)
-                : Mathf.Max(iconCenter.X + minGap, _monitorRect.Size.X * 0.78f);
-            float minMidY = _monitorRect.Size.Y * 0.30f;
-            float maxMidY = _monitorRect.Size.Y * 0.62f;
-            float desiredY = Mathf.Clamp(iconCenter.Y, minMidY, maxMidY);
+                ? Mathf.Min(iconCenter.X - minGap, canvas.X * 0.24f)
+                : Mathf.Max(iconCenter.X + minGap, canvas.X * 0.76f);
+            float minMidY = canvas.Y * 0.28f;
+            float maxMidY = Mathf.Min(canvas.Y * 0.58f, _safeMaxFloorY - (_fairy2D?.SafeHalfHeight ?? 160f));
+            float desiredY = Mathf.Clamp(iconCenter.Y, minMidY, Mathf.Max(minMidY, maxMidY));
             _fairyTargetPos = ClampFairyCenter(new Vector2(desiredX, desiredY));
 
             _phase = ChoreoPhase.WhipPositioning;
@@ -906,14 +957,15 @@ namespace FeitianDesktop
             _iconsLayer.AddChild(body);
             Vector2 vel = new(0f, Mathf.Clamp(initialVel.Y, -280f, -150f));
 
-            var floorInfo = _desktop.GetSafeUnobstructedFloor(_fullMonitorRect, _monitorRect);
-            _safeMaxFloorY = floorInfo.safeMaxY;
+            Vector2 canvas = GetEffectiveCanvasSize();
+            var floorInfo = _desktop.GetSafeUnobstructedFloor(_fullMonitorRect, _monitorRect, _dpiScale);
+            _safeMaxFloorY = Mathf.Min(floorInfo.safeMaxY, Mathf.Max(120f, canvas.Y - Mathf.Max(60f, 44f * _dpiScale + 20f)));
             _hasBottomTaskbar = floorInfo.hasBottomTaskbar;
             _bottomBarPx = floorInfo.bottomBarPx;
 
             // Choose a guaranteed non-overlapping landing spot so fallen icons roll cleanly into empty desktop space!
             Vector2 restSpot = FindNonOverlappingLandingSpot(icon.OriginalPos + new Vector2(24f, 24f));
-            body.Initialize(icon, vel, restSpot, _monitorRect.Size.X);
+            body.Initialize(icon, vel, restSpot, canvas.X);
             body.OnRestoreCompleted += b =>
             {
                 _fallenBodies.Remove(b);
@@ -1036,11 +1088,13 @@ namespace FeitianDesktop
         /// </summary>
         private Vector2 FindNonOverlappingLandingSpot(Vector2 originCenter)
         {
-            float iconMaxY = Mathf.Max(220f, _safeMaxFloorY - 28f);
-            float minY = Mathf.Max(200f, iconMaxY - (_hasBottomTaskbar ? 195f : 220f));
-            float wideMinY = Mathf.Max(180f, _monitorRect.Size.Y * 0.52f);
-            float minX = 72f;
-            float maxX = Mathf.Max(minX + 100f, _monitorRect.Size.X - 72f);
+            Vector2 canvas = GetEffectiveCanvasSize();
+            float iconMaxY = Mathf.Max(140f, _safeMaxFloorY - 26f);
+            float bandH = Mathf.Min(canvas.Y * 0.22f, _hasBottomTaskbar ? 185f : 210f);
+            float minY = Mathf.Max(120f, iconMaxY - bandH);
+            float wideMinY = Mathf.Max(120f, canvas.Y * 0.50f);
+            float minX = 64f;
+            float maxX = Mathf.Max(minX + 100f, canvas.X - 64f);
 
             var occupied = new List<Vector2>(_realIcons.Count + _fallenBodies.Count);
             foreach (var ri in _realIcons)
