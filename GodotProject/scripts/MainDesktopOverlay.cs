@@ -19,11 +19,10 @@ namespace FeitianDesktop
     }
 
     /// <summary>
-    /// Root desktop companion orchestrator:
-    /// - Supports BOTH Photorealistic multi-pose 2.5D Dunhuang Feitian skins AND 3D .glb skins with 1-click hot-swap
-    /// - Screenshot 1 Choreography: Long translucent amber/celadon silk ribbons shoot horizontally across the screen to whip icons off
-    /// - Screenshot 2 Choreography: Fairy flies down to each fallen icon, grabs it in her outstretched hand, carries it back, and places it gently into its exact original desktop slot
-    /// - Strictly single-monitor for the fairy, behind all normal apps (never blocks work), zero duplicate icons, unobstructed taskbar-aware random landing
+    /// 桌面互动精灵主控编排器（挂接于 Main.tscn 根节点）：
+    /// - 启动阶段负责单实例互斥、CLI --restore-icons 紧急恢复、崩溃账本还原及全异步 I/O 加速启动；
+    /// - 驱动仙女编舞状态机（凌空悬停 → 甩飘带扫落 → 哎呀微惊表情 → 飞往地面亲手拾取并送回原位）；
+    /// - 协调多显示器单屏锁定、任务栏避让、非重叠空位滚动、Explorer 重启自愈与全屏遮挡休眠。
     /// </summary>
     public partial class MainDesktopOverlay : Node
     {
@@ -73,18 +72,66 @@ namespace FeitianDesktop
         private bool _layeredPassthroughReady;
         private bool _wasRebinding;
         private bool _iconScanInFlight;
+        private bool _hasRealDesktopIcons;
+        private float _shellHealthTimer;
 
         public override void _Ready()
         {
             ulong t0 = Time.GetTicksMsec();
+            AppLogger.InstallGlobalExceptionHooks();
+
+            bool isCliRestore = false;
+            foreach (var arg in OS.GetCmdlineArgs().Concat(OS.GetCmdlineUserArgs()))
+            {
+                if (arg.Equals("--restore-icons", StringComparison.OrdinalIgnoreCase))
+                {
+                    isCliRestore = true;
+                    break;
+                }
+            }
+
+            // Enforce single-instance Mutex BEFORE any CLI restore or startup I/O!
+            if (!_desktop.TryAcquireSingleInstanceMutex())
+            {
+                SetProcess(false);
+                SetProcessInput(false);
+                if (isCliRestore)
+                {
+                    AppLogger.Warn("CLI --restore-icons aborted because a primary instance is currently running.");
+                }
+                else
+                {
+                    AppLogger.Info("Second instance detected; surfacing existing console and exiting.");
+                    Win32DesktopBridge.BringExistingConsoleToFront();
+                }
+                GetTree().Quit();
+                return;
+            }
+
+            if (isCliRestore)
+            {
+                SetProcess(false);
+                SetProcessInput(false);
+                int n = _desktop.RecoverStrandedIconsFromLedger();
+                AppLogger.Info($"CLI --restore-icons completed: restored {n} icon(s).");
+                _desktop.ReleaseSingleInstanceMutex();
+                GetTree().Quit();
+                return;
+            }
+
             GetTree().Root.GuiEmbedSubwindows = false;
+            AppLogger.Info($"Startup | GPU={RenderingServer.GetVideoAdapterName()} | OS={OS.GetName()}");
 
             // Recover any desktop icons stranded offscreen by a prior crash/taskkill before scanning!
             int recovered = _desktop.RecoverStrandedIconsFromLedger();
             if (recovered > 0)
                 GD.Print($"[FeitianDesktop] Recovered {recovered} stranded desktop icon(s) from crash ledger.");
 
-            AppDomain.CurrentDomain.ProcessExit += (_, _) => _desktop.RestoreAllRealIcons(_monitorRect.Position);
+            AppDomain.CurrentDomain.ProcessExit += (_, _) =>
+            {
+                _desktop.RestoreAllRealIcons(_monitorRect.Position);
+                _desktop.ReleaseSingleInstanceMutex();
+            };
 
             _cfg = AppConfig.Load();
             _skins.RefreshSkins();
@@ -116,7 +163,8 @@ namespace FeitianDesktop
             _wallpaper.OnGalleryStateChanged += () => _trayConsole.RefreshWallpaperUI();
 
             // Kick off all heavy disk / Win32 Shell COM / MP3 / wallpaper I/O off the UI thread!
-            StartAsyncDesktopIconsScan();
+            if (!_cfg.VisualOnlyMode)
+                StartAsyncDesktopIconsScan();
             _wallpaper.ApplyConfigAsync(_cfg, applyToDesktop: true);
 
             if (!string.IsNullOrEmpty(_cfg.MusicFilePath))
@@ -157,7 +205,7 @@ namespace FeitianDesktop
                 _cfg.TargetScreenIndex = idx;
                 _cfg.Save();
                 ApplyTargetMonitor(idx, loadIconsSync: false);
-                StartAsyncDesktopIconsScan();
+                if (!_cfg.VisualOnlyMode) StartAsyncDesktopIconsScan();
                 _fairyPos = ClampFairyCenter(new Vector2(_monitorRect.Size.X * 0.78f, _monitorRect.Size.Y * 0.44f));
                 _fairyTargetPos = _fairyPos;
                 UpdateStatus();
@@ -232,7 +280,7 @@ namespace FeitianDesktop
                 _realIcons.AddRange(_desktop.ReadRealDesktopIcons(_monitorRect));
             }
 
-            if (_desktop.IsDesktopAutoArrangeEnabled())
+            if (!_cfg.VisualOnlyMode && _desktop.IsDesktopAutoArrangeEnabled())
             {
                 _lastWarningHint = "检测到桌面已勾选“自动排列图标”！请桌面右键 → 查看 → 取消勾选“自动排列图标”，图标才能掉落";
                 _trayConsole?.SetDesktopWarning(_lastWarningHint);
@@ -268,7 +316,10 @@ namespace FeitianDesktop
 
                     _realIcons.Clear();
                     _realIcons.AddRange(scanned);
-                    if (_desktop.IsDesktopAutoArrangeEnabled())
+                    _hasRealDesktopIcons = false;
+                    for (int k = 0; k < scanned.Count; k++)
+                        if (scanned[k].ListViewIndex >= 0) { _hasRealDesktopIcons = true; break; }
+                    if (!_cfg.VisualOnlyMode && _desktop.IsDesktopAutoArrangeEnabled())
                     {
                         _lastWarningHint = "检测到桌面已勾选“自动排列图标”！请桌面右键 → 查看 → 取消勾选“自动排列图标”，图标才能掉落";
                         _trayConsole?.SetDesktopWarning(_lastWarningHint);
@@ -336,6 +387,7 @@ namespace FeitianDesktop
 
         public override void _Process(double delta)
         {
+            if (_cfg == null || _trayConsole == null) return;
             float dt = Mathf.Min((float)delta, 0.05f);
 
             if (_manualWakeTimer > 0f) _manualWakeTimer -= dt;
@@ -399,6 +451,38 @@ namespace FeitianDesktop
             {
                 _zOrderTimer = 0f;
                 _desktop.KeepBehindNormalApps(force: false);
+            }
+
+            // Periodic Shell & Display Topology resilience (handles explorer.exe restart, monitor unplug, DPI change, GPU TDR)
+            _shellHealthTimer += dt;
+            if (_shellHealthTimer >= 3.0f)
+            {
+                _shellHealthTimer = 0f;
+                if (_layeredPassthroughReady)
+                    _desktop.EnsureLayeredAttributesIntact();
+
+                int count = DisplayServer.GetScreenCount();
+                int idx = (_cfg.TargetScreenIndex >= 0 && _cfg.TargetScreenIndex < count) ? _cfg.TargetScreenIndex : DisplayServer.GetPrimaryScreen();
+                Rect2I curFull = new(DisplayServer.ScreenGetPosition(idx), DisplayServer.ScreenGetSize(idx));
+                if (curFull != _fullMonitorRect)
+                {
+                    AppLogger.Info($"Display topology changed: {_fullMonitorRect} -> {curFull}");
+                    _desktop.RestoreAllRealIcons(_monitorRect.Position);
+                    ClearFallenBodies();
+                    ResetToIdle();
+                    ApplyTargetMonitor(_cfg.TargetScreenIndex, loadIconsSync: false);
+                    if (!_cfg.VisualOnlyMode) StartAsyncDesktopIconsScan();
+                    _fairyPos = ClampFairyCenter(_fairyPos);
+                }
+                else if (!_cfg.VisualOnlyMode && _hasRealDesktopIcons && !_iconScanInFlight && !_desktop.IsListViewAlive())
+                {
+                    AppLogger.Warn("Windows Explorer SysListView32 invalidated (explorer.exe restarted); re-binding.");
+                    ClearFallenBodies();
+                    ResetToIdle();
+                    _desktop.ResetMovedIconsAndRecoverOnExplorerRestart();
+                    StartAsyncDesktopIconsScan();
+                    _desktop.KeepBehindNormalApps(force: true);
+                }
             }
 
             _occlusionTimer += dt;
@@ -726,6 +810,7 @@ namespace FeitianDesktop
 
         private void StartRandomRibbonWhip()
         {
+            if (_cfg.VisualOnlyMode) return;
             ReleaseCarriedPickupTarget();
             var standing = new List<RealDesktopIcon>();
             for (int i = 0; i < _realIcons.Count; i++)
@@ -900,6 +985,25 @@ namespace FeitianDesktop
                 case "RefreshParticles":
                     _fairy2D.SetParticlesEnabled(_cfg.EnableParticles && !_isOccludedSleeping);
                     break;
+                case "VisualOnlyChanged":
+                    if (_cfg.VisualOnlyMode)
+                    {
+                        _iconScanGeneration++;
+                        _iconScanInFlight = false;
+                        _hasRealDesktopIcons = false;
+                        _desktop.RestoreAllRealIcons(_monitorRect.Position);
+                        ClearFallenBodies();
+                        ResetToIdle();
+                        _realIcons.Clear();
+                        _lastWarningHint = "";
+                        _trayConsole?.SetDesktopWarning("");
+                    }
+                    else
+                    {
+                        StartAsyncDesktopIconsScan();
+                    }
+                    UpdateStatus();
+                    break;
             }
         }
 
@@ -1005,15 +1109,23 @@ namespace FeitianDesktop
         private void SafeQuit()
         {
             _desktop.RestoreAllRealIcons(_monitorRect.Position);
+            _desktop.ReleaseSingleInstanceMutex();
             GetTree().Quit();
         }
 
         public override void _Notification(int what)
         {
             if (what == NotificationWMCloseRequest || what == NotificationPredelete)
+            {
                 _desktop.RestoreAllRealIcons(_monitorRect.Position);
+                _desktop.ReleaseSingleInstanceMutex();
+            }
         }
 
-        public override void _ExitTree() => _desktop.RestoreAllRealIcons(_monitorRect.Position);
+        public override void _ExitTree()
+        {
+            _desktop.RestoreAllRealIcons(_monitorRect.Position);
+            _desktop.ReleaseSingleInstanceMutex();
+        }
     }
 }

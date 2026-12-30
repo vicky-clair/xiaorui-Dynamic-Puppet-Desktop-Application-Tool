@@ -14,12 +14,10 @@ namespace FeitianDesktop
     }
 
     /// <summary>
-    /// Photorealistic cinematic 2.5D Dunhuang Feitian character renderer with:
-    /// - 3 seamless cross-fading high-res transparent poses (Idle / Ribbon Whip / Hand Pickup)
-    /// - 3 ultra-long procedural translucent silk ribbons (Amber-Orange, Celadon-Jade, Apricot-Gold)
-    ///   that dynamically shoot horizontally across the screen to whip icons off the desktop (Screenshot 1!)
-    /// - Exact outstretched palm anchor for physically picking up & carrying fallen icons back to their slots (Screenshot 2!)
-    /// - Lightweight golden stardust sparkles drifting from ribbon tips
+    /// 电影级写实 2.5D 敦煌飞天角色渲染器：
+    /// - 支持 4 套透明高清姿态平滑淡入淡出（待机 / 甩飘带 / 哎呀不小心打掉了 / 伸手捡起）；
+    /// - 启动时仅同步解码 pose_idle.png，其余 3 套姿态后台并行解码；
+    /// - 实时绘制 3 条半透明丝绸长飘带（预分配几何数组，零每帧堆分配）与金色星尘流光粒子。
     /// </summary>
     public partial class PhotorealFairy2D : Node2D
     {

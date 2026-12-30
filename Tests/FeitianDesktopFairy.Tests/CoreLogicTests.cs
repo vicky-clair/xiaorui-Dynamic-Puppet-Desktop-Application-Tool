@@ -71,5 +71,63 @@ namespace FeitianDesktopFairy.Tests
             Assert.False(MusicManager.LooksLikeMp3(new byte[] { 0x00, 0x01 }));
             Assert.False(MusicManager.LooksLikeMp3(null));
         }
+
+        [Fact]
+        public void AppConfig_SchemaVersion_UpgradesFromV0ToCurrent()
+        {
+            var cfg = new AppConfig { SchemaVersion = 0, VisualOnlyMode = true };
+            cfg.Sanitize();
+            Assert.Equal(AppConfig.CurrentSchemaVersion, cfg.SchemaVersion);
+            Assert.True(cfg.VisualOnlyMode);
+        }
+
+        [Fact]
+        public void RecoveryLedger_ParseJson_SupportsBothV0ArrayAndV1Wrapper()
+        {
+            string v0 = "[{\"Label\":\"Notes\",\"FilePath\":\"C:\\\\Notes.txt\",\"ScreenX\":100,\"ScreenY\":200}]";
+            var list0 = Win32DesktopBridge.ParseRecoveryLedgerJson(v0);
+            Assert.Single(list0);
+            Assert.Equal("Notes", list0[0].Label);
+
+            string v1 = "{\"SchemaVersion\":1,\"Entries\":[{\"Label\":\"Docs\",\"FilePath\":\"C:\\\\Docs\",\"ScreenX\":300,\"ScreenY\":400}]}";
+            var list1 = Win32DesktopBridge.ParseRecoveryLedgerJson(v1);
+            Assert.Single(list1);
+            Assert.Equal("Docs", list1[0].Label);
+        }
+
+        [Fact]
+        public void RecoveryLedger_MakeLedgerKey_DisambiguatesDuplicateLabelsByPath()
+        {
+            string k1 = Win32DesktopBridge.MakeLedgerKey("Report", @"C:\Users\A\Desktop\Report.pdf", 1);
+            string k2 = Win32DesktopBridge.MakeLedgerKey("Report", @"C:\Users\Public\Desktop\Report.docx", 2);
+            Assert.NotEqual(k1, k2);
+        }
+
+        [Fact]
+        public void RecoveryLedger_ClampToVirtualWorkArea_ClampsDisconnectedMonitorCoords()
+        {
+            var (x, y) = Win32DesktopBridge.ClampToVirtualWorkArea(5200, -400, 0, 0, 1920, 1080);
+            Assert.InRange(x, 16, 1840);
+            Assert.InRange(y, 16, 980);
+        }
+
+        [Fact]
+        public void AppLogger_WriteEntry_RotatesLogsWhenExceedingMaxBytes()
+        {
+            string dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "FeitianLoggerTest_" + System.Guid.NewGuid().ToString("N"));
+            try
+            {
+                AppLogger.WriteEntry("INFO", new string('A', 120), dir, maxBytes: 80);
+                AppLogger.WriteEntry("WARN", new string('B', 120), dir, maxBytes: 80);
+                AppLogger.WriteEntry("ERROR", new string('C', 120), dir, maxBytes: 80);
+                Assert.True(System.IO.File.Exists(System.IO.Path.Combine(dir, "app.log")));
+                Assert.True(System.IO.File.Exists(System.IO.Path.Combine(dir, "app.log.1")));
+                Assert.True(System.IO.File.Exists(System.IO.Path.Combine(dir, "app.log.2")));
+            }
+            finally
+            {
+                if (System.IO.Directory.Exists(dir)) System.IO.Directory.Delete(dir, true);
+            }
+        }
     }
 }

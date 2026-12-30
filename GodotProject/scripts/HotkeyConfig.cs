@@ -5,6 +5,9 @@ using Godot;
 
 namespace FeitianDesktop
 {
+    /// <summary>
+    /// 单个全局快捷键绑定（组合修饰键 + Windows 虚拟键码 VK）。
+    /// </summary>
     public class HotkeyBinding
     {
         public bool Ctrl { get; set; }
@@ -37,8 +40,8 @@ namespace FeitianDesktop
     }
 
     /// <summary>
-    /// Global Windows hotkey detector using GetAsyncKeyState edge detection.
-    /// Works reliably even when the desktop overlay sits behind other apps and is unfocused.
+    /// Windows 全局快捷键边沿检测器（基于 user32.dll GetAsyncKeyState）。
+    /// 即使桌面透明覆盖层位于其他应用窗口之后且未获焦，依然能稳定响应快捷键。
     /// </summary>
     public class GlobalHotkeyManager
     {

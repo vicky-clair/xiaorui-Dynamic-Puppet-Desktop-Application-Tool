@@ -20,10 +20,12 @@ namespace FeitianDesktop
     }
 
     /// <summary>
-    /// Win32 Desktop Bridge:
-    /// 1) Places overlay strictly between wallpaper and normal application windows (HWND_BOTTOM + WS_EX_NOACTIVATE + WS_EX_TOOLWINDOW).
-    /// 2) Detects when target monitor is occluded by any maximized/fullscreen app for 0%-cost auto-sleep.
-    /// 3) Reads real Windows desktop icons (positions, labels, HICON bitmaps) and safely hides/restores them.
+    /// Windows 桌面桥接核心（Win32 P/Invoke + Shell COM）：
+    /// 1) 控制透明覆盖层严格处于桌面壁纸与普通应用窗口之间（HWND_BOTTOM + WS_EX_NOACTIVATE + WS_EX_TOOLWINDOW）；
+    /// 2) 延迟启用 OS 级点击穿透（WS_EX_LAYERED | WS_EX_TRANSPARENT + LWA_ALPHA=255）；
+    /// 3) 通过 IShellFolder / IShellItemImageFactory / hbmMask 读取真实桌面图标并支持原子持久化崩溃恢复账本；
+    /// 4) 通过 IDesktopWallpaper COM 接口控制多显示器壁纸与缩放模式；
+    /// 5) 通过命名互斥锁保障单实例安全运行，并过滤 DWMWA_CLOAKED 隐形窗口。
     /// </summary>
     public class Win32DesktopBridge
     {
@@ -48,7 +50,6 @@ namespace FeitianDesktop
         private const int SM_CXVIRTUALSCREEN = 78;
         private const int SM_CYVIRTUALSCREEN = 79;
 
-        private const uint SPI_GETWORKAREA = 0x0030;
         private const uint SHGFI_ICON = 0x000000100;
         private const uint SHGFI_LARGEICON = 0x000000000;
 
@@ -170,6 +171,13 @@ namespace FeitianDesktop
             public int ScreenY { get; set; }
         }
 
+        public class IconRecoveryLedgerFile
+        {
+            public const int CurrentSchemaVersion = 1;
+            public int SchemaVersion { get; set; } = CurrentSchemaVersion;
+            public List<IconRecoveryEntry> Entries { get; set; } = new();
+        }
+
         // On x64 Windows, sizeof(STRRET) is 8 (uType + padding) + 260 (cStr[MAX_PATH]) = 268, padded to 272 bytes.
         [StructLayout(LayoutKind.Explicit, Size = 272)]
         private struct STRRET
@@ -244,7 +252,6 @@ namespace FeitianDesktop
         [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
         [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
         [DllImport("user32.dll", SetLastError = true)] private static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam, uint fuFlags, uint uTimeout, out IntPtr lpdwResult);
-        [DllImport("user32.dll")] private static extern bool SystemParametersInfo(uint uiAction, uint uiParam, out RECT pvParam, uint fWinIni);
         [DllImport("user32.dll")] private static extern bool GetIconInfo(IntPtr hIcon, out ICONINFO piconinfo);
         [DllImport("user32.dll")] private static extern bool DestroyIcon(IntPtr hIcon);
         [DllImport("user32.dll")] private static extern IntPtr GetDC(IntPtr hWnd);
@@ -256,6 +263,11 @@ namespace FeitianDesktop
         [DllImport("user32.dll")] private static extern bool ScreenToClient(IntPtr hWnd, ref POINT lpPoint);
         [DllImport("user32.dll")] private static extern int GetSystemMetrics(int nIndex);
         [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hWnd);
+        [DllImport("user32.dll")] private static extern bool IsWindow(IntPtr hWnd);
+        [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hWnd);
+        [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out int pvAttribute, int cbAttribute);
+        private const int DWMWA_CLOAKED = 14;
+        private const int SW_RESTORE = 9;
         [DllImport("user32.dll")] private static extern IntPtr MonitorFromPoint(POINT pt, uint dwFlags);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
         [DllImport("shell32.dll")] private static extern UIntPtr SHAppBarMessage(uint dwMessage, ref APPBARDATA pData);
@@ -287,11 +299,105 @@ namespace FeitianDesktop
         private readonly object _listViewLock = new();
         private IntPtr _listViewHwnd = IntPtr.Zero;
         private IntPtr _overlayHwnd = IntPtr.Zero;
+        private System.Threading.Mutex _singleInstanceMutex;
+        private int _mutexOwnerThreadId = -1;
         private readonly uint _selfPid = GetCurrentProcessId();
         private bool _isClickThrough = true;
         private readonly Dictionary<string, RealDesktopIcon> _movedIcons = new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, IconRecoveryEntry> _recoveryLedger = new(StringComparer.OrdinalIgnoreCase);
         private string _ledgerFilePath;
+
+        /// <summary>
+        /// Enforces single-instance execution via a per-user Win32 named Mutex so two instances
+        /// can NEVER race on desktop_icon_ledger.json, app_config.json, or SysListView32!
+        /// </summary>
+        public bool TryAcquireSingleInstanceMutex()
+        {
+            try
+            {
+                var m = new System.Threading.Mutex(true, @"Local\FeitianDesktopFairy_SingleInstance", out bool createdNew);
+                if (!createdNew)
+                {
+                    m.Dispose();
+                    return false;
+                }
+                _singleInstanceMutex = m;
+                _mutexOwnerThreadId = System.Environment.CurrentManagedThreadId;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn($"TryAcquireSingleInstanceMutex failed: {ex.Message}");
+                return true;
+            }
+        }
+
+        public void ReleaseSingleInstanceMutex()
+        {
+            var m = System.Threading.Interlocked.Exchange(ref _singleInstanceMutex, null);
+            if (m != null)
+            {
+                if (System.Environment.CurrentManagedThreadId == _mutexOwnerThreadId)
+                {
+                    try { m.ReleaseMutex(); } catch { }
+                }
+                try { m.Dispose(); } catch { }
+                _mutexOwnerThreadId = -1;
+            }
+        }
+
+        public void ResetMovedIconsAndRecoverOnExplorerRestart()
+        {
+            _movedIcons.Clear();
+            RecoverStrandedIconsFromLedger();
+        }
+
+        public static void BringExistingConsoleToFront()
+        {
+            try
+            {
+                IntPtr existing = FindWindow(null, "敦煌飞天桌面精灵 — 控制台");
+                if (existing != IntPtr.Zero)
+                {
+                    ShowWindow(existing, SW_RESTORE);
+                    SetForegroundWindow(existing);
+                }
+            }
+            catch { }
+        }
+
+        public bool IsListViewAlive()
+        {
+            lock (_listViewLock)
+                return _listViewHwnd != IntPtr.Zero && IsWindow(_listViewHwnd);
+        }
+
+        public static string MakeLedgerKey(string label, string filePath, int fallbackIndex = 0)
+        {
+            if (!string.IsNullOrWhiteSpace(filePath))
+                return $"{label?.Trim() ?? ""}|{filePath.Trim()}";
+            return !string.IsNullOrWhiteSpace(label) ? label.Trim() : $"Icon_{fallbackIndex}";
+        }
+
+        public static (int x, int y) ClampToVirtualWorkArea(int x, int y, int vx, int vy, int vw, int vh)
+        {
+            int minX = vx + 16;
+            int minY = vy + 16;
+            int maxX = Math.Max(minX, vx + Math.Max(320, vw) - 80);
+            int maxY = Math.Max(minY, vy + Math.Max(240, vh) - 100);
+            return (Math.Clamp(x, minX, maxX), Math.Clamp(y, minY, maxY));
+        }
+
+        public static List<IconRecoveryEntry> ParseRecoveryLedgerJson(string json)
+        {
+            if (string.IsNullOrWhiteSpace(json)) return new List<IconRecoveryEntry>();
+            string trimmed = json.TrimStart();
+            // Backward compatibility: v0 stored a raw JSON array; v1 wraps in IconRecoveryLedgerFile with SchemaVersion
+            if (trimmed.StartsWith("[", StringComparison.Ordinal))
+                return JsonSerializer.Deserialize<List<IconRecoveryEntry>>(trimmed) ?? new List<IconRecoveryEntry>();
+            var wrapped = JsonSerializer.Deserialize<IconRecoveryLedgerFile>(trimmed);
+            return wrapped?.Entries ?? new List<IconRecoveryEntry>();
+        }
 
         private static void SafeReleaseCom(object comObj)
         {
@@ -321,16 +427,30 @@ namespace FeitianDesktop
                     return;
                 }
                 string tmp = path + ".tmp";
-                string json = JsonSerializer.Serialize(_recoveryLedger.Values, new JsonSerializerOptions { WriteIndented = true });
-                File.WriteAllText(tmp, json, Encoding.UTF8);
+                var payload = new IconRecoveryLedgerFile
+                {
+                    SchemaVersion = IconRecoveryLedgerFile.CurrentSchemaVersion,
+                    Entries = new List<IconRecoveryEntry>(_recoveryLedger.Values)
+                };
+                string json = JsonSerializer.Serialize(payload, new JsonSerializerOptions { WriteIndented = true });
+                using (var fs = new FileStream(tmp, FileMode.Create, System.IO.FileAccess.Write, FileShare.None))
+                using (var sw = new StreamWriter(fs, new UTF8Encoding(false)))
+                {
+                    sw.Write(json);
+                    sw.Flush();
+                    fs.Flush(flushToDisk: true);
+                }
                 File.Move(tmp, path, overwrite: true);
             }
-            catch { }
+            catch (Exception ex)
+            {
+                AppLogger.Error($"SaveRecoveryLedgerAtomic failed: {ex.Message}");
+            }
         }
 
         /// <summary>
         /// Restores any real desktop icons left offscreen by a prior crash, taskkill, or sudden reboot.
-        /// Matches by stable desktop Label across ALL SysListView32 items regardless of monitor bounds.
+        /// Matches by composite Label/FilePath across ALL SysListView32 items and clamps coordinates into active virtual desktop bounds!
         /// </summary>
         public int RecoverStrandedIconsFromLedger()
         {
@@ -340,10 +460,12 @@ namespace FeitianDesktop
             List<IconRecoveryEntry> entries;
             try
             {
-                entries = JsonSerializer.Deserialize<List<IconRecoveryEntry>>(File.ReadAllText(path, Encoding.UTF8));
+                entries = ParseRecoveryLedgerJson(File.ReadAllText(path, Encoding.UTF8));
             }
-            catch
+            catch (Exception ex)
             {
+                AppLogger.Warn($"Corrupt recovery ledger backed up to .bak: {ex.Message}");
+                try { File.Copy(path, path + ".bak", overwrite: true); } catch { }
                 try { File.Delete(path); } catch { }
                 return 0;
             }
@@ -357,26 +479,51 @@ namespace FeitianDesktop
             if (lv == IntPtr.Zero) return 0;
             lock (_listViewLock) _listViewHwnd = lv;
 
-            var labelToIndex = BuildLiveLabelIndexMap(lv);
+            int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+            int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+            int vw = Math.Max(800, GetSystemMetrics(SM_CXVIRTUALSCREEN));
+            int vh = Math.Max(600, GetSystemMetrics(SM_CYVIRTUALSCREEN));
+
+            var labelToIndices = BuildLiveLabelIndexMap(lv);
+            var remaining = new Dictionary<string, IconRecoveryEntry>(StringComparer.OrdinalIgnoreCase);
+            var usedIndices = new HashSet<int>();
             int recovered = 0;
             foreach (var e in entries)
             {
                 if (string.IsNullOrEmpty(e.Label)) continue;
-                if (labelToIndex.TryGetValue(e.Label, out int liveIdx))
+                bool ok = false;
+                if (labelToIndices.TryGetValue(e.Label, out var candidates))
                 {
-                    POINT clientPt = ScreenToClientSafe(e.ScreenX, e.ScreenY);
-                    if (SetDesktopIconPosition(liveIdx, clientPt.X, clientPt.Y, use32: true))
-                        recovered++;
+                    int chosen = -1;
+                    foreach (int idx in candidates)
+                    {
+                        if (!usedIndices.Contains(idx)) { chosen = idx; break; }
+                    }
+                    if (chosen >= 0)
+                    {
+                        var (cx, cy) = ClampToVirtualWorkArea(e.ScreenX, e.ScreenY, vx, vy, vw, vh);
+                        POINT clientPt = ScreenToClientSafe(cx, cy);
+                        if (SetDesktopIconPosition(chosen, clientPt.X, clientPt.Y, use32: true))
+                        {
+                            usedIndices.Add(chosen);
+                            recovered++;
+                            ok = true;
+                        }
+                    }
                 }
+                if (!ok)
+                    remaining[MakeLedgerKey(e.Label, e.FilePath)] = e;
             }
             _recoveryLedger.Clear();
+            foreach (var kv in remaining) _recoveryLedger[kv.Key] = kv.Value;
             SaveRecoveryLedgerAtomic();
+            if (recovered > 0) AppLogger.Info($"Recovered {recovered}/{entries.Count} stranded desktop icon(s) from ledger.");
             return recovered;
         }
 
-        private Dictionary<string, int> BuildLiveLabelIndexMap(IntPtr lvHwnd)
+        private Dictionary<string, List<int>> BuildLiveLabelIndexMap(IntPtr lvHwnd)
         {
-            var map = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            var map = new Dictionary<string, List<int>>(StringComparer.OrdinalIgnoreCase);
             if (lvHwnd == IntPtr.Zero) return map;
             if (!SafeSendMessage(lvHwnd, LVM_GETITEMCOUNT, IntPtr.Zero, IntPtr.Zero, out IntPtr countPtr)) return map;
             int count = (int)countPtr;
@@ -411,7 +558,11 @@ namespace FeitianDesktop
                     {
                         ReadProcessMemory(hProc, txtMem, txtBuf, (uint)(Math.Min(chars, 255) * 2), out _);
                         string lbl = Encoding.Unicode.GetString(txtBuf, 0, Math.Min(chars, 255) * 2).TrimEnd('\0');
-                        if (!string.IsNullOrEmpty(lbl) && !map.ContainsKey(lbl)) map[lbl] = i;
+                        if (!string.IsNullOrEmpty(lbl))
+                        {
+                            if (!map.TryGetValue(lbl, out var list)) { list = new List<int>(); map[lbl] = list; }
+                            list.Add(i);
+                        }
                     }
                 }
             }
@@ -523,6 +674,20 @@ namespace FeitianDesktop
             _isClickThrough = clickThrough;
         }
 
+        public void EnsureLayeredAttributesIntact()
+        {
+            if (_overlayHwnd == IntPtr.Zero) return;
+            long ex = GetWindowLongPtr(_overlayHwnd, GWL_EXSTYLE).ToInt64();
+            bool needFix = (ex & WS_EX_LAYERED) == 0 || (_isClickThrough && (ex & WS_EX_TRANSPARENT) == 0);
+            if (needFix)
+            {
+                ex |= WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED;
+                if (_isClickThrough) ex |= WS_EX_TRANSPARENT;
+                SetWindowLongPtr(_overlayHwnd, GWL_EXSTYLE, new IntPtr(ex));
+                SetLayeredWindowAttributes(_overlayHwnd, 0, 255, LWA_ALPHA);
+            }
+        }
+
         public Vector2 GetGlobalCursorPos()
         {
             return GetCursorPos(out POINT pt) ? new Vector2(pt.X, pt.Y) : Vector2.Zero;
@@ -549,6 +714,11 @@ namespace FeitianDesktop
             {
                 if (IsWindowVisible(cur) && !IsIconic(cur))
                 {
+                    if (DwmGetWindowAttribute(cur, DWMWA_CLOAKED, out int cloaked, sizeof(int)) == 0 && cloaked != 0)
+                    {
+                        cur = GetWindow(cur, GW_HWNDNEXT);
+                        continue;
+                    }
                     GetWindowThreadProcessId(cur, out uint pid);
                     if (pid != _selfPid)
                     {
@@ -581,6 +751,10 @@ namespace FeitianDesktop
                 return false;
             if (!IsWindowVisible(fg) || IsIconic(fg)) return false;
 
+            // Ignore invisible DWM-cloaked UWP / virtual-desktop windows so they never falsely trigger sleep!
+            if (DwmGetWindowAttribute(fg, DWMWA_CLOAKED, out int cloaked, sizeof(int)) == 0 && cloaked != 0)
+                return false;
+
             GetWindowThreadProcessId(fg, out uint fgPid);
             if (fgPid == _selfPid) return false;
 
@@ -602,18 +776,8 @@ namespace FeitianDesktop
             return monArea > 0 && (interArea / monArea) >= 0.85;
         }
 
-        public RECT GetWorkArea()
-        {
-            if (SystemParametersInfo(SPI_GETWORKAREA, 0, out RECT r, 0))
-                return r;
-            var sz = DisplayServer.ScreenGetSize();
-            return new RECT { Left = 0, Top = 0, Right = sz.X, Bottom = sz.Y - 48 };
-        }
-
         /// <summary>
-        /// Accurately detects whether the target monitor has a visible bottom taskbar (status bar)
-        /// and returns the safe unobstructed bottom Y (in local overlay window coordinates) plus taskbar presence.
-        /// Guarantees fallen icons NEVER dip behind or get clipped by the Windows Taskbar!
+        /// 精确探测目标显示器底部是否存在可见任务栏，返回局部坐标系下不遮挡图标的安全落地 Y 上限。
         /// </summary>
         public (float safeMaxY, bool hasBottomTaskbar, int bottomBarPx) GetSafeUnobstructedFloor(Rect2I fullMonitorRect, Rect2I windowRect)
         {
@@ -934,7 +1098,7 @@ namespace FeitianDesktop
             int origScrY = (int)icon.OriginalPos.Y + monitorRect.Position.Y;
 
             // Persist recovery entry BEFORE moving the real icon offscreen so even a hard crash / taskkill can restore it!
-            string ledgerKey = !string.IsNullOrEmpty(icon.Label) ? icon.Label : $"Icon_{icon.ListViewIndex}";
+            string ledgerKey = MakeLedgerKey(icon.Label, icon.FilePath, icon.ListViewIndex);
             _recoveryLedger[ledgerKey] = new IconRecoveryEntry
             {
                 Label = icon.Label,
@@ -1005,8 +1169,8 @@ namespace FeitianDesktop
             if (!string.IsNullOrEmpty(icon.Label))
             {
                 var liveMap = BuildLiveLabelIndexMap(_listViewHwnd);
-                if (liveMap.TryGetValue(icon.Label, out int resolvedIdx))
-                    targetIdx = resolvedIdx;
+                if (liveMap.TryGetValue(icon.Label, out var indices) && indices.Count > 0)
+                    targetIdx = indices.Contains(icon.ListViewIndex) ? icon.ListViewIndex : indices[0];
             }
 
             POINT origClient = ScreenToClientSafe((int)icon.OriginalPos.X + monOffset.X, (int)icon.OriginalPos.Y + monOffset.Y);
@@ -1021,7 +1185,7 @@ namespace FeitianDesktop
             InvalidateRect(_listViewHwnd, ref dirty, true);
             UpdateWindow(_listViewHwnd);
             icon.MovedOffscreen = false;
-            string ledgerKey = !string.IsNullOrEmpty(icon.Label) ? icon.Label : $"Icon_{icon.ListViewIndex}";
+            string ledgerKey = MakeLedgerKey(icon.Label, icon.FilePath, icon.ListViewIndex);
             _movedIcons.Remove(ledgerKey);
             if (_recoveryLedger.Remove(ledgerKey))
                 SaveRecoveryLedgerAtomic();

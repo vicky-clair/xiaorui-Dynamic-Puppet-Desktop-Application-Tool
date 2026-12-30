@@ -76,7 +76,7 @@ flowchart TD
 
 ---
 
-## 4. Key Governance & Audit Documents (EGM Mode B Phases 0–7)
+## 4. Key Governance & Audit Documents (EGM Mode B Phases 0–13)
 - **Project Status & Agent Standards**: [PROJECT-STATUS.md](../../PROJECT-STATUS.md) | [AGENTS.md](../../AGENTS.md)
 - **Phase 0 — Initial Audit & Fix Plan**: [phase0-audit-and-fix-plan.md](./audits/phase0-audit-and-fix-plan.md)
 - **Phase 1 — Requirements**: [requirements-analysis.md](./requirements/requirements-analysis.md) | [feature-list.md](./requirements/feature-list.md) | [open-questions.md](./requirements/open-questions.md)
@@ -84,3 +84,7 @@ flowchart TD
 - **Phase 3 — Architecture & ADRs**: [system-architecture.md](./architecture/system-architecture.md) | [ADR-001](./adr/ADR-001-godot-25d-photoreal-architecture.md) | [ADR-002](./adr/ADR-002-win32-layered-clickthrough-and-shell-bridge.md) | [ADR-003](./adr/ADR-003-vulkan-mobile-with-opengl-fallback-and-async-boot.md) | [ADR-004](./adr/ADR-004-crash-recovery-ledger-and-atomic-config.md)
 - **Phase 4–5 — Goldfish Review & Resolution**: [goldfish-architecture-review.md](./audits/goldfish-architecture-review.md) | [review-resolution.md](./audits/review-resolution.md)
 - **Phase 6 — Development Roadmap**: [milestones.md](./development/milestones.md) | [development-roadmap.md](./development/development-roadmap.md) | [task-breakdown.md](./development/task-breakdown.md)
+- **Phase 9 — QA**: [test-plan.md](./qa/test-plan.md) | [test-report.md](./qa/test-report.md) | [known-issues.md](./qa/known-issues.md)
+- **Phase 10 & 12 — Code Quality & Drift Audits**: [code-quality-report.md](./audits/code-quality-report.md) | [architecture-drift-report.md](./audits/architecture-drift-report.md)
+- **Phase 11 — Release**: [release-checklist.md](./release/release-checklist.md) | [release-notes.md](./release/release-notes.md) | [deployment-guide.md](./release/deployment-guide.md)
+- **Phase 13 — v1.2 Next-Version Plan**: [next-version-requirements.md](./requirements/next-version-requirements.md) | [next-version-plan.md](./development/next-version-plan.md)

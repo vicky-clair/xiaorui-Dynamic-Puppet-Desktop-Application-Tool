@@ -5,14 +5,9 @@ using Godot;
 
 namespace FeitianDesktop
 {
-    public enum WallpaperMode
-    {
-        TransparentDesktop = 0,
-        DunhuangGradient = 1,
-        SingleImage = 2,
-        Slideshow = 3
-    }
-
+    /// <summary>
+    /// 壁纸缩放模式（映射至 Windows IDesktopWallpaper 布局枚举）。
+    /// </summary>
     public enum WallpaperFitMode
     {
         Cover = 0,   // 填充
@@ -22,6 +17,9 @@ namespace FeitianDesktop
         Span = 4     // 跨区
     }
 
+    /// <summary>
+    /// 多显示器壁纸分发模式。
+    /// </summary>
     public enum WallpaperMultiScreenMode
     {
         SyncAll = 0,     // 全部同步
@@ -30,9 +28,16 @@ namespace FeitianDesktop
         PrimaryOnly = 3  // 仅主屏
     }
 
+    /// <summary>
+    /// 全局用户配置模型（持久化至 user://app_config.json，采用原子临时文件写盘与损坏自动备份）。
+    /// </summary>
     public class AppConfig
     {
-        // Global Hotkeys
+        /// <summary>当前配置数据结构版本号，用于后续平滑迁移。</summary>
+        public const int CurrentSchemaVersion = 1;
+        public int SchemaVersion { get; set; } = CurrentSchemaVersion;
+
+        // ===== 全局快捷键配置 =====
         public HotkeyBinding TogglePause { get; set; } = new() { Ctrl = true, Alt = true, VirtualKey = 0x50 };      // Ctrl+Alt+P
         public HotkeyBinding TriggerSweep { get; set; } = new() { Ctrl = true, Alt = true, VirtualKey = 0x46 };     // Ctrl+Alt+F
         public HotkeyBinding TriggerRestore { get; set; } = new() { Ctrl = true, Alt = true, VirtualKey = 0x52 };   // Ctrl+Alt+R
@@ -46,14 +51,14 @@ namespace FeitianDesktop
         public int AutoRestoreThreshold { get; set; } = 5;
         public float RestoreWaitSeconds { get; set; } = 3.5f;
         public bool EnableParticles { get; set; } = true;
+        public bool VisualOnlyMode { get; set; } = false; // Skip explorer.exe IPC for 3rd-party desktop organizers / strict AV
 
         // Skin & UI Theme
         public string ActiveSkinId { get; set; } = "dunhuang_feitian_photoreal";
         public string UiThemeId { get; set; } = "cloud_blue"; // cloud_blue, dunhuang_jade, sakura_pink, violet_mist, obsidian_dark
 
-        // Wallpaper Gallery (Folder-based auto-scan + slideshow + fit + multi-screen)
+        // ===== 壁纸轮播与多屏显示配置 =====
         public bool CustomWallpaperEnabled { get; set; } = false;
-        public WallpaperMode WallpaperMode { get; set; } = WallpaperMode.TransparentDesktop;
         public WallpaperFitMode WallpaperFit { get; set; } = WallpaperFitMode.Contain;
         public WallpaperMultiScreenMode WallpaperMultiScreen { get; set; } = WallpaperMultiScreenMode.PrimaryOnly;
         public List<string> WallpaperFolders { get; set; } = new();
@@ -70,8 +75,14 @@ namespace FeitianDesktop
 
         private const string ConfigPath = "user://app_config.json";
 
+        /// <summary>
+        /// 清洗并修复反序列化后的配置字段（补齐空快捷键、裁剪越界数值与 NaN、升级版本号、去重壁纸路径）。
+        /// </summary>
         public void Sanitize()
         {
+            if (SchemaVersion < CurrentSchemaVersion)
+                SchemaVersion = CurrentSchemaVersion;
+
             TogglePause ??= new HotkeyBinding { Ctrl = true, Alt = true, VirtualKey = 0x50 };
             TriggerSweep ??= new HotkeyBinding { Ctrl = true, Alt = true, VirtualKey = 0x46 };
             TriggerRestore ??= new HotkeyBinding { Ctrl = true, Alt = true, VirtualKey = 0x52 };
@@ -92,6 +103,9 @@ namespace FeitianDesktop
             MusicVolumeLinear = Math.Clamp(MusicVolumeLinear, 0.0f, 1.0f);
         }
 
+        /// <summary>
+        /// 从磁盘加载用户配置；若 JSON 损坏则自动备份为 .bak 并重建默认配置。
+        /// </summary>
         public static AppConfig Load()
         {
             string absPath = ProjectSettings.GlobalizePath(ConfigPath);
@@ -168,6 +182,9 @@ namespace FeitianDesktop
             Save();
         }
 
+        /// <summary>
+        /// 原子写盘保存配置（先写入 .tmp 并强制刷盘，再原子替换目标文件，避免断电截断）。
+        /// </summary>
         public void Save()
         {
             try
@@ -177,7 +194,13 @@ namespace FeitianDesktop
                 if (!string.IsNullOrEmpty(dir)) System.IO.Directory.CreateDirectory(dir);
                 string tmp = absPath + ".tmp";
                 string json = JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true });
-                System.IO.File.WriteAllText(tmp, json);
+                using (var fs = new System.IO.FileStream(tmp, System.IO.FileMode.Create, System.IO.FileAccess.Write, System.IO.FileShare.None))
+                using (var sw = new System.IO.StreamWriter(fs, new System.Text.UTF8Encoding(false)))
+                {
+                    sw.Write(json);
+                    sw.Flush();
+                    fs.Flush(flushToDisk: true);
+                }
                 System.IO.File.Move(tmp, absPath, overwrite: true);
             }
             catch (Exception ex)

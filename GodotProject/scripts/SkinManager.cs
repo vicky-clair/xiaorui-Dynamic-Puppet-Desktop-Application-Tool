@@ -6,6 +6,9 @@ using Godot;
 
 namespace FeitianDesktop
 {
+    /// <summary>
+    /// 皮肤元数据定义（对应 skins/&lt;目录名&gt;/skin.json）。
+    /// </summary>
     public class SkinDefinition
     {
         public string Id { get; set; }
@@ -19,9 +22,8 @@ namespace FeitianDesktop
     }
 
     /// <summary>
-    /// Discovers photorealistic multi-pose 2.5D character skins under skins/<folder>/.
-    /// Every folder containing pose_idle.png (plus optional pose_whip.png, pose_pickup.png, skin.json)
-    /// is automatically registered and selectable in the Console Window.
+    /// 外部写实 2.5D 皮肤扫描器：自动发现 skins/&lt;子目录&gt;/ 下包含 pose_idle.png 的皮肤包。
+    /// 独立发布运行模式下优先读取与 .exe 同级的可写 skins/ 目录，支持用户热插拔换肤。
     /// </summary>
     public class SkinManager
     {

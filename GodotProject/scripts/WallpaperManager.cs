@@ -6,12 +6,10 @@ using Godot;
 namespace FeitianDesktop
 {
     /// <summary>
-    /// Native multi-monitor Windows Desktop Wallpaper gallery & slideshow controller:
-    /// - Recursively scans all added folders for PNG/JPG/JPEG/WebP/BMP images automatically
-    /// - Uses Windows native IDesktopWallpaper COM API so ALL monitors (primary + secondary!)
-    ///   genuinely update in SyncAll / Independent (per-monitor distinct images) / SpanAcross / PrimaryOnly
-    /// - Automatically transcodes .webp images to cached .png so Windows Explorer displays them reliably
-    /// - Keeps the Godot 2.5D overlay 100% transparent so all desktop icons and the Feitian fairy remain fully visible
+    /// 多显示器 Windows 原生壁纸图库与自动轮播控制器：
+    /// - 异步递归扫描已添加文件夹内的 PNG/JPG/JPEG/WebP/BMP 图片并自动去重；
+    /// - 通过 Windows IDesktopWallpaper COM 接口原生支持「全部同步 / 每屏独立 / 跨屏拼接 / 仅主屏」；
+    /// - 自动将 .webp 壁纸按内容哈希原子转码为缓存 .png，避免系统刷新冲突。
     /// </summary>
     public partial class WallpaperManager : Node
     {

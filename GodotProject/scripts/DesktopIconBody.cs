@@ -4,16 +4,14 @@ using Godot;
 namespace FeitianDesktop
 {
     /// <summary>
-    /// Physics-driven fallen desktop icon:
-    /// - Preserves crisp 1:1 original icon aspect ratio (ZERO squash/stretch deformation!)
-    /// - Displays ONLY the icon image without text label while fallen
-    /// - Lands cleanly at a randomized unobstructed floor height strictly above the Windows Taskbar
-    /// - Supports mouse grab, drag, and fling + golden-arc Bezier restoration to exact original coordinates
+    /// 掉落桌面图标的 2D 物理实体：
+    /// - 严格保持 1:1 原始图标比例（无拉伸变形）且掉落期间不显示文字标签；
+    /// - 落地后按滚轮角速度自然滚入无重叠空位，并严格避开底部 Windows 任务栏；
+    /// - 支持鼠标拖拽抛掷、双击直接打开对应程序/文件夹，以及被仙女亲手拾起送回原位。
     /// </summary>
     public partial class DesktopIconBody : Node2D
     {
         public RealDesktopIcon SourceIcon { get; private set; }
-        public bool IsRestoring { get; private set; }
         public bool IsBeingCarried { get; private set; }
         public bool IsBeingDragged { get; private set; }
         public event Action<DesktopIconBody> OnRestoreCompleted;
@@ -33,10 +31,6 @@ namespace FeitianDesktop
         private Vector2 _dragVelocity;
         private Vector2 _prevDragPos;
 
-        private Vector2 _restoreStartPos;
-        private float _restoreStartRot;
-        private float _restoreTime;
-        private const float RestoreDuration = 0.85f;
         private const float Gravity = 1480f;
         private const float IconRadius = 26f;
 
@@ -83,7 +77,7 @@ namespace FeitianDesktop
 
         public void StartDrag(Vector2 mousePos)
         {
-            if (IsRestoring || IsBeingCarried) return;
+            if (IsBeingCarried) return;
             IsBeingDragged = true;
             _hasAutoRollTarget = false;
             _dragOffset = GlobalPosition - mousePos;
@@ -105,12 +99,11 @@ namespace FeitianDesktop
         }
 
         /// <summary>
-        /// Latches the fallen icon right into the fairy's outstretched hand so she physically carries it back!
+        /// 将掉落图标吸附到仙女伸出的手掌上，随仙女一起飞回原桌位。
         /// </summary>
         public void AttachToFairyHand()
         {
             IsBeingDragged = false;
-            IsRestoring = false;
             IsBeingCarried = true;
             _velocity = Vector2.Zero;
             _angularVel = 0f;
@@ -118,14 +111,13 @@ namespace FeitianDesktop
         }
 
         /// <summary>
-        /// Safely releases a carried icon back into gravity/physics if pickup choreography is interrupted.
+        /// 若捡回动画被外部动作打断，将图标安全脱手交回重力物理，防止滞留半空。
         /// </summary>
         public void DetachFromFairyHand()
         {
             if (!IsBeingCarried) return;
             IsBeingCarried = false;
             IsBeingDragged = false;
-            IsRestoring = false;
             _hasAutoRollTarget = false;
             _velocity = new Vector2(0f, 40f);
             _angularVel = 0f;
@@ -138,23 +130,14 @@ namespace FeitianDesktop
             Rotation = Mathf.LerpAngle(Rotation, 0f, Mathf.Clamp(dt * 12f, 0f, 1f));
         }
 
+        /// <summary>
+        /// 完成亲手放回原位：触发还原事件（恢复真实桌面图标）并销毁临时物理替身。
+        /// </summary>
         public void CompleteHandPlacement()
         {
             IsBeingCarried = false;
-            IsRestoring = false;
             OnRestoreCompleted?.Invoke(this);
             QueueFree();
-        }
-
-        public void BeginRestore()
-        {
-            if (IsRestoring) return;
-            IsBeingDragged = false;
-            IsRestoring = true;
-            _restoreStartPos = GlobalPosition;
-            _restoreStartRot = Rotation;
-            _restoreTime = 0f;
-            Modulate = new Color(1.12f, 1.04f, 0.85f, 1f);
         }
 
         public override void _Process(double delta)
@@ -176,26 +159,7 @@ namespace FeitianDesktop
                 return;
             }
 
-            if (IsRestoring)
-            {
-                _restoreTime += dt;
-                float t = Mathf.Clamp(_restoreTime / RestoreDuration, 0f, 1f);
-                float ease = 1f - Mathf.Pow(1f - t, 3f);
-                Vector2 targetPos = SourceIcon.OriginalPos + new Vector2(24f, 24f);
-                Vector2 midCtrl = (_restoreStartPos + targetPos) * 0.5f + new Vector2(0f, -140f);
-                GlobalPosition = _restoreStartPos.Lerp(midCtrl, ease).Lerp(midCtrl.Lerp(targetPos, ease), ease);
-                Rotation = Mathf.LerpAngle(_restoreStartRot, 0f, ease);
-                Modulate = new Color(1.12f, 1.04f, 0.85f, 1f).Lerp(Colors.White, ease);
-
-                if (t >= 1f)
-                {
-                    OnRestoreCompleted?.Invoke(this);
-                    QueueFree();
-                }
-                return;
-            }
-
-            // Crisp custom 2D gravity + bounce strictly above the Windows Taskbar (zero deformation, zero clipping!)
+            // 2D 重力下落与自然弹跳滚入无重叠空位（严格保持在任务栏之上）
             _velocity.Y += Gravity * dt;
             Vector2 pos = GlobalPosition + _velocity * dt;
             Rotation += _angularVel * dt;

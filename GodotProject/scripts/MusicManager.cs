@@ -5,8 +5,8 @@ using Godot;
 namespace FeitianDesktop
 {
     /// <summary>
-    /// User-importable MP3 background music player with unlimited file size support,
-    /// MP3 header validation, loop/volume controls, and automatic mute when desktop is occluded.
+    /// MP3 背景音乐管理器：支持异步后台读取、4 字节文件头校验、100 MB 防 OOM 安全上限、
+    /// 单曲循环、音量调节以及全屏工作窗口遮挡自动静音。
     /// </summary>
     public partial class MusicManager : Node
     {

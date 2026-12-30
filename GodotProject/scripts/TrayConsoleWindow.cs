@@ -31,10 +31,10 @@ namespace FeitianDesktop
     }
 
     /// <summary>
-    /// Modern multi-theme card/pill Console Window + Native Windows System Tray icon.
-    /// Features a refined Dunhuang hero header with live avatar, segmented navigation,
-    /// custom anti-aliased vector checkboxes, stateful active toggle buttons (Pause/Hide/Music/Pickup),
-    /// tactile press feedback, and instant action toast notifications across all 5 high-contrast themes.
+    /// 5 套高对比度主题的独立控制台窗口与 Windows 系统托盘图标管理器：
+    /// - 顶部敦煌飞天圆形头像 Hero 卡片、分段式导航与懒加载页签（大幅缩短启动耗时）；
+    /// - 自绘抗锯齿圆角矢量复选框、双向同步的有状态操作按钮（暂停/隐藏/播放/捡回）与顶部即时反馈提示条；
+    /// - 所有界面状态显式覆写高对比度配色，确保任意浅色/暗夜主题下文字清晰可读。
     /// </summary>
     public partial class TrayConsoleWindow : Node
     {
@@ -787,6 +787,11 @@ namespace FeitianDesktop
             _btnSweep = MakeActionButton("✨ 飘带扫落图标", height: 38);
             _btnSweep.Pressed += () =>
             {
+                if (_cfg != null && _cfg.VisualOnlyMode)
+                {
+                    ShowToast("ℹ 当前为纯观赏模式，已跳过桌面图标扫落（可在设置页关闭）");
+                    return;
+                }
                 ShowToast("✨ 已触发飘带扫落，正在飞往随机桌面图标...");
                 OnActionRequested?.Invoke("TriggerSweep");
             };
@@ -1269,6 +1274,28 @@ namespace FeitianDesktop
                 ShowToast(on ? "✓ 已开启遮挡自动静音" : "✓ 已关闭遮挡自动静音");
             };
             perfBox.AddChild(cbMute);
+
+            var cbVisualOnly = MakeCheckBox("纯观赏模式（不移动真实桌面图标，兼容第三方桌面整理）", _cfg.VisualOnlyMode);
+            cbVisualOnly.Toggled += on =>
+            {
+                _cfg.VisualOnlyMode = on;
+                _cfg.Save();
+                OnActionRequested?.Invoke("VisualOnlyChanged");
+                ShowToast(on ? "✨ 已切换纯观赏模式（不触碰桌面图标）" : "✓ 已恢复真实桌面图标互动模式");
+            };
+            perfBox.AddChild(cbVisualOnly);
+
+            var diagRow = new HBoxContainer();
+            diagRow.AddThemeConstantOverride("separation", 8);
+            perfBox.AddChild(diagRow);
+            var btnLogs = MakePillButton("📂 打开运行日志目录", false, 150);
+            btnLogs.TooltipText = "查看运行诊断日志（user://logs/app.log）";
+            btnLogs.Pressed += () =>
+            {
+                OS.ShellOpen(AppLogger.GetLogDir());
+                ShowToast("📂 已打开运行日志目录");
+            };
+            diagRow.AddChild(btnLogs);
 
             var btnQuit = new Button
             {
