@@ -10,8 +10,8 @@ GodotProject/skins/**/*.import
 *.suo
 .vs/
 
-# Build & Release Outputs
-Release/
+# Build & Release Outputs (root Release/ binaries only — keep GodotProject/docs/release/!)
+/Release/
 *.tmp
 *.bak
 *.log
