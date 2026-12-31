@@ -194,6 +194,11 @@ namespace FeitianDesktop
         private string _cachedAvatarSkinId = "";
         private Image _preloadedAvatarSrc;
         private string _preloadedAvatarSkinId = "";
+        private TextureRect _bingHeroPreview;
+        private Label _bingHeroCaption;
+        private Label _bingHeroSub;
+        private string _bingPreviewPath = "";
+        private int _bingPreviewGen;
         private VBoxContainer _contentHost;
 
         public void SetPreloadedAvatarSource(Image idleImg, string skinId)
@@ -201,7 +206,8 @@ namespace FeitianDesktop
             _preloadedAvatarSrc = idleImg;
             _preloadedAvatarSkinId = skinId ?? "";
             _cachedAvatarTex = null;
-            if (_heroAvatar != null) _heroAvatar.Texture = LoadHeroAvatarTexture();
+            if (_heroAvatar != null && IsInstanceValid(_heroAvatar)) _heroAvatar.Texture = LoadHeroAvatarTexture();
+            RefreshBingHeroPreview(force: true);
         }
 
         private AppConfig _cfg;
@@ -313,35 +319,52 @@ namespace FeitianDesktop
             _trayIcon.Menu = _trayMenu.GetPath();
         }
 
-        private void CreateConsoleWindowHost()
+        private Vector2I ComputeTrayPopoverSizeAndPos(out Vector2I winPos)
         {
             int primary = DisplayServer.GetPrimaryScreen();
             Rect2I usable = DisplayServer.ScreenGetUsableRect(primary);
             Vector2I scrPos = usable.Size.X > 200 ? usable.Position : DisplayServer.ScreenGetPosition(primary);
             Vector2I scrSize = usable.Size.X > 200 ? usable.Size : DisplayServer.ScreenGetSize(primary);
-            int targetW = Math.Clamp(scrSize.X - 60, 500, 618);
-            int targetH = Math.Clamp(scrSize.Y - 60, 520, 796);
+            int targetW = Math.Clamp(scrSize.X - 28, 376, 424);
+            int targetH = Math.Clamp(scrSize.Y - 32, 500, 680);
             Vector2I winSize = new(targetW, targetH);
-            Vector2I centerPos = scrPos + (scrSize - winSize) / 2;
+            // Bing Wallpaper 同款：紧贴主屏右下角系统托盘上方弹出（留 12px 呼吸间距）
+            winPos = new Vector2I(
+                scrPos.X + Math.Max(12, scrSize.X - winSize.X - 12),
+                scrPos.Y + Math.Max(12, scrSize.Y - winSize.Y - 12)
+            );
+            return winSize;
+        }
+
+        private void CreateConsoleWindowHost()
+        {
+            Vector2I winSize = ComputeTrayPopoverSizeAndPos(out Vector2I trayPos);
 
             _consoleWin = new Window
             {
                 Name = "FeitianConsoleWindow",
                 Title = "敦煌飞天桌面精灵 — 控制台",
                 Size = winSize,
-                MinSize = new Vector2I(480, 480),
-                Position = centerPos,
+                MinSize = new Vector2I(368, 480),
+                Position = trayPos,
                 Visible = true,
+                Borderless = true,
                 Transient = false,
-                Unresizable = false,
-                AlwaysOnTop = false
+                Unresizable = true,
+                AlwaysOnTop = true
             };
             _consoleWin.CloseRequested += () =>
             {
                 CancelRebinding(silent: true);
                 _consoleWin.Visible = false;
             };
-            _consoleWin.FocusExited += () => CancelRebinding(silent: true);
+            // Bing Wallpaper 同款失焦自动收起（打开文件选择器或修改快捷键时不收起）
+            _consoleWin.FocusExited += () =>
+            {
+                CancelRebinding(silent: true);
+                if (_activeFileDialog == null && _consoleWin != null && _consoleWin.Visible)
+                    _consoleWin.Visible = false;
+            };
             AddChild(_consoleWin);
             CallDeferred(nameof(ApplyConsoleTaskbarHidden));
         }
@@ -434,46 +457,48 @@ namespace FeitianDesktop
             return th;
         }
 
+        /// <summary>
+        /// 绘制 Win11 Fluent / Bing 壁纸同款圆角滑动开关（36x20 抗锯齿胶囊 Toggle Switch）。
+        /// </summary>
         private ImageTexture CreateCheckIcon(bool isChecked)
         {
-            const int s = 18;
-            byte[] rgba = new byte[s * s * 4];
-            Color fill = isChecked ? _theme.Accent : _theme.BgCard;
-            Color border = isChecked ? _theme.Accent : _theme.BorderControl;
-            for (int y = 0; y < s; y++)
+            const int w = 36, h = 20;
+            byte[] rgba = new byte[w * h * 4];
+            Color trackFill = isChecked ? _theme.Accent : _theme.BgSubtle;
+            Color trackBorder = isChecked ? _theme.Accent : _theme.BorderControl;
+            Color thumbCol = isChecked ? Colors.White : _theme.TextMuted;
+            float thumbCx = isChecked ? 26f : 10f;
+            const float thumbCy = 9.5f;
+
+            for (int y = 0; y < h; y++)
             {
-                for (int x = 0; x < s; x++)
+                for (int x = 0; x < w; x++)
                 {
-                    float dx = MathF.Max(0f, MathF.Abs(x - 8.5f) - 4.5f);
-                    float dy = MathF.Max(0f, MathF.Abs(y - 8.5f) - 4.5f);
-                    float d = MathF.Sqrt(dx * dx + dy * dy);
-                    if (d > 4.2f) continue;
-                    float aa = Math.Clamp(4.2f - d, 0f, 1f);
-                    Color c = (!isChecked && d > 2.65f) ? border : fill;
-                    if (isChecked && x >= 3 && x < s - 3 && y >= 3 && y < s - 3)
+                    // Capsule SDF
+                    float cx = Math.Clamp((float)x, 9.5f, w - 10.5f);
+                    float dx = x - cx, dy = y - 9.5f;
+                    float dTrack = MathF.Sqrt(dx * dx + dy * dy);
+                    if (dTrack > 9.4f) continue;
+
+                    float aaTrack = Math.Clamp(9.4f - dTrack, 0f, 1f);
+                    Color c = (!isChecked && dTrack > 7.7f) ? trackBorder : trackFill;
+
+                    float tdx = x - thumbCx, tdy = y - thumbCy;
+                    float dThumb = MathF.Sqrt(tdx * tdx + tdy * tdy);
+                    if (dThumb < 6.4f)
                     {
-                        float d1 = DistToSeg(x, y, 4.5f, 9.2f, 7.6f, 12.4f);
-                        float d2 = DistToSeg(x, y, 7.6f, 12.4f, 13.5f, 5.8f);
-                        float dm = MathF.Min(d1, d2);
-                        if (dm < 1.35f)
-                            c = c.Lerp(Colors.White, Math.Clamp((1.35f - dm) / 0.75f, 0f, 1f));
+                        float aaThumb = Math.Clamp(6.4f - dThumb, 0f, 1f);
+                        c = c.Lerp(thumbCol, aaThumb);
                     }
-                    int idx = (y * s + x) * 4;
+
+                    int idx = (y * w + x) * 4;
                     rgba[idx] = (byte)(c.R * 255f);
                     rgba[idx + 1] = (byte)(c.G * 255f);
                     rgba[idx + 2] = (byte)(c.B * 255f);
-                    rgba[idx + 3] = (byte)(aa * 255f);
+                    rgba[idx + 3] = (byte)(aaTrack * 255f);
                 }
             }
-            return ImageTexture.CreateFromImage(Image.CreateFromData(s, s, false, Image.Format.Rgba8, rgba));
-        }
-
-        private static float DistToSeg(float px, float py, float ax, float ay, float bx, float by)
-        {
-            float abx = bx - ax, aby = by - ay;
-            float t = Math.Clamp(((px - ax) * abx + (py - ay) * aby) / MathF.Max(0.001f, abx * abx + aby * aby), 0f, 1f);
-            float dx = px - (ax + abx * t), dy = py - (ay + aby * t);
-            return MathF.Sqrt(dx * dx + dy * dy);
+            return ImageTexture.CreateFromImage(Image.CreateFromData(w, h, false, Image.Format.Rgba8, rgba));
         }
 
         private ImageTexture LoadHeroAvatarTexture()
@@ -554,6 +579,10 @@ namespace FeitianDesktop
             _heroAvatar = null;
             _heroStatusDot = null;
             _heroStatusText = null;
+            _bingHeroPreview = null;
+            _bingHeroCaption = null;
+            _bingHeroSub = null;
+            _bingPreviewPath = "";
             _bannerPanel = null;
             _bannerLabel = null;
             _fairyStatusLabel = null;
@@ -588,67 +617,56 @@ namespace FeitianDesktop
 
             _rootBgPanel = new PanelContainer { Theme = BuildGodotTheme() };
             _rootBgPanel.SetAnchorsPreset(Control.LayoutPreset.FullRect);
-            _rootBgPanel.AddThemeStyleboxOverride("panel", MakeBox(_theme.BgCanvas, Colors.Transparent, 0, 0, 18, 16, 18, 16));
+            _rootBgPanel.AddThemeStyleboxOverride("panel", MakeBox(_theme.BgCanvas, _theme.BorderControl, 1, 12, 12, 10, 12, 12));
             _consoleWin.AddChild(_rootBgPanel);
 
             var rootVBox = new VBoxContainer();
-            rootVBox.AddThemeConstantOverride("separation", 12);
+            rootVBox.AddThemeConstantOverride("separation", 10);
             _rootBgPanel.AddChild(rootVBox);
 
-            // 1. Refined Studio Hero Header (Avatar + Title + Live Status Pill + 5-Theme Swatches)
-            var heroCard = new PanelContainer();
-            heroCard.AddThemeStyleboxOverride("panel", MakeBox(_theme.BgCard, _theme.BorderCard, 1, 14, 14, 11, 14, 11, shadow: true));
-            rootVBox.AddChild(heroCard);
+            // 1. Bing Wallpaper 风格极简顶栏（头像 + 标题状态 + 5 色主题点 + 关闭按钮）
+            var topBar = new HBoxContainer();
+            topBar.AddThemeConstantOverride("separation", 8);
+            rootVBox.AddChild(topBar);
 
-            var heroRow = new HBoxContainer();
-            heroRow.AddThemeConstantOverride("separation", 12);
-            heroCard.AddChild(heroRow);
-
-            var avatarFrame = new PanelContainer { CustomMinimumSize = new Vector2(46, 46) };
-            avatarFrame.AddThemeStyleboxOverride("panel", MakeBox(_theme.AccentSoft, _theme.Accent, 2, 23, 2, 2, 2, 2));
-            heroRow.AddChild(avatarFrame);
+            var avatarFrame = new PanelContainer { CustomMinimumSize = new Vector2(32, 32), SizeFlagsVertical = Control.SizeFlags.ShrinkCenter };
+            avatarFrame.AddThemeStyleboxOverride("panel", MakeBox(_theme.AccentSoft, _theme.Accent, 1, 16, 1, 1, 1, 1));
+            topBar.AddChild(avatarFrame);
 
             _heroAvatar = new TextureRect
             {
                 Texture = LoadHeroAvatarTexture(),
                 ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
                 StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered,
-                CustomMinimumSize = new Vector2(40, 40)
+                CustomMinimumSize = new Vector2(28, 28)
             };
             avatarFrame.AddChild(_heroAvatar);
 
             var titleCol = new VBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, Alignment = BoxContainer.AlignmentMode.Center };
-            titleCol.AddThemeConstantOverride("separation", 2);
-            heroRow.AddChild(titleCol);
+            titleCol.AddThemeConstantOverride("separation", 1);
+            topBar.AddChild(titleCol);
 
-            titleCol.AddChild(MakeLabel("敦煌飞天桌面精灵", 16, _theme.TextPrimary));
+            titleCol.AddChild(MakeLabel("敦煌飞天 · 桌面精灵", 14, _theme.TextPrimary));
 
             var liveRow = new HBoxContainer();
-            liveRow.AddThemeConstantOverride("separation", 6);
+            liveRow.AddThemeConstantOverride("separation", 5);
             titleCol.AddChild(liveRow);
-
-            _heroStatusDot = new Panel { CustomMinimumSize = new Vector2(9, 9), SizeFlagsVertical = Control.SizeFlags.ShrinkCenter };
+            _heroStatusDot = new Panel { CustomMinimumSize = new Vector2(8, 8), SizeFlagsVertical = Control.SizeFlags.ShrinkCenter };
             liveRow.AddChild(_heroStatusDot);
-
-            _heroStatusText = MakeLabel("凌空悬停", 12, _theme.TextMuted);
+            _heroStatusText = MakeLabel("凌空悬停", 11, _theme.TextMuted);
             liveRow.AddChild(_heroStatusText);
 
-            // Compact 5-color theme pill switcher on right
-            var swatchTray = new PanelContainer { SizeFlagsVertical = Control.SizeFlags.ShrinkCenter };
-            swatchTray.AddThemeStyleboxOverride("panel", MakeBox(_theme.BgSubtle, _theme.BorderCard, 1, 16, 7, 5, 7, 5));
-            heroRow.AddChild(swatchTray);
-
-            var swatchRow = new HBoxContainer();
-            swatchRow.AddThemeConstantOverride("separation", 6);
-            swatchTray.AddChild(swatchRow);
-
+            // Compact 5-color theme dots
+            var swatchRow = new HBoxContainer { SizeFlagsVertical = Control.SizeFlags.ShrinkCenter };
+            swatchRow.AddThemeConstantOverride("separation", 4);
+            topBar.AddChild(swatchRow);
             foreach (var t in Themes)
             {
                 string capturedId = t.Id;
                 bool active = t.Id == _theme.Id;
                 var dot = new Button
                 {
-                    CustomMinimumSize = new Vector2(20, 20),
+                    CustomMinimumSize = new Vector2(16, 16),
                     TooltipText = $"切换主题：{t.Name}",
                     FocusMode = Control.FocusModeEnum.None,
                     MouseDefaultCursorShape = Control.CursorShape.PointingHand
@@ -656,32 +674,112 @@ namespace FeitianDesktop
                 Color swatchColor = t.IsDark ? new Color("#1D2634") : t.Accent;
                 Color border = active ? _theme.TextPrimary : _theme.BgCard;
                 int bw = active ? 2 : 1;
-                dot.AddThemeStyleboxOverride("normal", MakeBox(swatchColor, border, bw, 10, 0, 0, 0, 0));
-                dot.AddThemeStyleboxOverride("hover", MakeBox(swatchColor.Lightened(0.12f), _theme.TextPrimary, 2, 10, 0, 0, 0, 0));
-                dot.AddThemeStyleboxOverride("pressed", MakeBox(swatchColor.Darkened(0.12f), _theme.TextPrimary, 2, 10, 0, 0, 0, 0));
+                dot.AddThemeStyleboxOverride("normal", MakeBox(swatchColor, border, bw, 8, 0, 0, 0, 0));
+                dot.AddThemeStyleboxOverride("hover", MakeBox(swatchColor.Lightened(0.12f), _theme.TextPrimary, 2, 8, 0, 0, 0, 0));
+                dot.AddThemeStyleboxOverride("pressed", MakeBox(swatchColor.Darkened(0.12f), _theme.TextPrimary, 2, 8, 0, 0, 0, 0));
                 dot.Pressed += () => ApplyTheme(capturedId);
                 swatchRow.AddChild(dot);
             }
 
+            var btnClose = new Button
+            {
+                Text = "×",
+                CustomMinimumSize = new Vector2(26, 26),
+                TooltipText = "收起至系统托盘",
+                FocusMode = Control.FocusModeEnum.None,
+                MouseDefaultCursorShape = Control.CursorShape.PointingHand,
+                SizeFlagsVertical = Control.SizeFlags.ShrinkCenter
+            };
+            btnClose.AddThemeFontSizeOverride("font_size", 15);
+            SetAllButtonFontColors(btnClose, _theme.TextMuted, _theme.TextPrimary);
+            btnClose.AddThemeStyleboxOverride("normal", MakeBox(Colors.Transparent, Colors.Transparent, 0, 8, 0, 0, 0, 0));
+            btnClose.AddThemeStyleboxOverride("hover", MakeBox(_theme.PillNeutralHover, Colors.Transparent, 0, 8, 0, 0, 0, 0));
+            btnClose.AddThemeStyleboxOverride("pressed", MakeBox(_theme.PillNeutralPressed, Colors.Transparent, 0, 8, 0, 0, 0, 0));
+            btnClose.Pressed += () => { CancelRebinding(silent: true); _consoleWin.Visible = false; };
+            topBar.AddChild(btnClose);
+
+            // 1.5 Bing Wallpaper 同款顶部 16:9 大图预览横幅（含悬浮 ◀ / ▶ / 🎲 快捷切图）
+            var heroPreviewCard = new PanelContainer { CustomMinimumSize = new Vector2(0, 148), ClipContents = true };
+            heroPreviewCard.AddThemeStyleboxOverride("panel", MakeBox(new Color("#161D2A"), _theme.BorderCard, 1, 12, 0, 0, 0, 0, shadow: true));
+            rootVBox.AddChild(heroPreviewCard);
+
+            var previewOverlay = new Control { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, SizeFlagsVertical = Control.SizeFlags.ExpandFill };
+            heroPreviewCard.AddChild(previewOverlay);
+
+            _bingHeroPreview = new TextureRect
+            {
+                ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
+                StretchMode = TextureRect.StretchModeEnum.KeepAspectCovered
+            };
+            _bingHeroPreview.SetAnchorsPreset(Control.LayoutPreset.FullRect);
+            previewOverlay.AddChild(_bingHeroPreview);
+
+            // Subtle dark bottom scrim for crisp white Bing-style caption & floating arrow buttons
+            var scrim = new PanelContainer();
+            scrim.SetAnchorsPreset(Control.LayoutPreset.BottomWide);
+            scrim.OffsetTop = -56;
+            scrim.AddThemeStyleboxOverride("panel", MakeBox(new Color(0.05f, 0.08f, 0.14f, 0.72f), Colors.Transparent, 0, 0, 12, 7, 10, 7));
+            previewOverlay.AddChild(scrim);
+
+            var scrimRow = new HBoxContainer();
+            scrimRow.AddThemeConstantOverride("separation", 6);
+            scrim.AddChild(scrimRow);
+
+            var capCol = new VBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, Alignment = BoxContainer.AlignmentMode.Center };
+            capCol.AddThemeConstantOverride("separation", 1);
+            scrimRow.AddChild(capCol);
+
+            _bingHeroCaption = MakeLabel("敦煌飞天 · 桌面精灵", 13, Colors.White);
+            _bingHeroCaption.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
+            capCol.AddChild(_bingHeroCaption);
+
+            _bingHeroSub = MakeLabel("点击「壁纸」添加目录，或直接与仙女互动", 11, new Color(0.84f, 0.89f, 0.96f));
+            _bingHeroSub.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
+            capCol.AddChild(_bingHeroSub);
+
+            Button MakeGlassIconBtn(string glyph, string tip, Action onClick)
+            {
+                var gb = new Button
+                {
+                    Text = glyph,
+                    CustomMinimumSize = new Vector2(30, 30),
+                    TooltipText = tip,
+                    FocusMode = Control.FocusModeEnum.None,
+                    MouseDefaultCursorShape = Control.CursorShape.PointingHand,
+                    SizeFlagsVertical = Control.SizeFlags.ShrinkCenter
+                };
+                gb.AddThemeFontSizeOverride("font_size", 13);
+                SetAllButtonFontColors(gb, Colors.White);
+                gb.AddThemeStyleboxOverride("normal", MakeBox(new Color(1, 1, 1, 0.18f), new Color(1, 1, 1, 0.28f), 1, 15, 0, 0, 0, 0));
+                gb.AddThemeStyleboxOverride("hover", MakeBox(new Color(1, 1, 1, 0.32f), new Color(1, 1, 1, 0.45f), 1, 15, 0, 0, 0, 0));
+                gb.AddThemeStyleboxOverride("pressed", MakeBox(_theme.Accent, _theme.Accent, 1, 15, 0, 0, 0, 0));
+                gb.Pressed += onClick;
+                return gb;
+            }
+
+            scrimRow.AddChild(MakeGlassIconBtn("◀", "上一张壁纸", () => OnWallpaperPrevRequested?.Invoke()));
+            scrimRow.AddChild(MakeGlassIconBtn("▶", "下一张壁纸", () => OnWallpaperNextRequested?.Invoke()));
+            scrimRow.AddChild(MakeGlassIconBtn("🎲", "随机壁纸", () => OnWallpaperRandomRequested?.Invoke()));
+
             // 2. Segmented Pill Navigation Bar
             var segContainer = new PanelContainer();
-            segContainer.AddThemeStyleboxOverride("panel", MakeBox(_theme.BgSubtle, _theme.BorderCard, 1, 12, 4, 4, 4, 4));
+            segContainer.AddThemeStyleboxOverride("panel", MakeBox(_theme.BgSubtle, _theme.BorderCard, 1, 10, 3, 3, 3, 3));
             rootVBox.AddChild(segContainer);
 
             var navRow = new HBoxContainer();
             navRow.AddThemeConstantOverride("separation", 4);
             segContainer.AddChild(navRow);
 
-            AddTabButton(navRow, 0, "人偶与音乐");
+            AddTabButton(navRow, 0, "仙女与音乐");
             AddTabButton(navRow, 1, "壁纸轮播");
-            AddTabButton(navRow, 2, "快捷键与设置");
+            AddTabButton(navRow, 2, "设置与热键");
 
             // 3. Live Feedback Toast / Status Banner
             _bannerPanel = new PanelContainer();
-            _bannerPanel.AddThemeStyleboxOverride("panel", MakeBox(_theme.BannerBg, _theme.BannerBorder, 1, 10, 14, 8, 14, 8));
+            _bannerPanel.AddThemeStyleboxOverride("panel", MakeBox(_theme.BannerBg, _theme.BannerBorder, 1, 9, 12, 6, 12, 6));
             rootVBox.AddChild(_bannerPanel);
 
-            _bannerLabel = MakeLabel("壁纸图库已就绪：共 0 张", 13, _theme.BannerText);
+            _bannerLabel = MakeLabel("壁纸图库已就绪：共 0 张", 12, _theme.BannerText);
             _bannerLabel.AutowrapMode = TextServer.AutowrapMode.WordSmart;
             _bannerPanel.AddChild(_bannerLabel);
 
@@ -690,7 +788,7 @@ namespace FeitianDesktop
             rootVBox.AddChild(scroll);
 
             _contentHost = new VBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
-            _contentHost.AddThemeConstantOverride("separation", 12);
+            _contentHost.AddThemeConstantOverride("separation", 10);
             scroll.AddChild(_contentHost);
 
             // Lazy-build only the active tab at startup (Tab 1 & Tab 2 build on first click in < 6ms!)
@@ -699,8 +797,79 @@ namespace FeitianDesktop
             RefreshStatefulButtons();
             RefreshMusicButtons();
             RefreshHeroHeader();
+            RefreshBingHeroPreview(force: true);
             if (_fairyStatusLabel != null && IsInstanceValid(_fairyStatusLabel)) _fairyStatusLabel.Text = _lastFairyStatus;
             if (_musicStatusLabel != null && IsInstanceValid(_musicStatusLabel)) _musicStatusLabel.Text = _lastMusicStatus;
+        }
+
+        private void RefreshBingHeroPreview(bool force = false)
+        {
+            if (_bingHeroPreview == null || !IsInstanceValid(_bingHeroPreview)) return;
+
+            string wpPath = (_cfg != null && _cfg.CustomWallpaperEnabled && _wallpaperMgr != null)
+                ? _wallpaperMgr.CurrentImagePath
+                : "";
+            bool hasWp = !string.IsNullOrEmpty(wpPath) && File.Exists(wpPath);
+
+            if (hasWp)
+            {
+                if (_bingHeroCaption != null && IsInstanceValid(_bingHeroCaption))
+                    _bingHeroCaption.Text = Path.GetFileNameWithoutExtension(wpPath);
+                if (_bingHeroSub != null && IsInstanceValid(_bingHeroSub))
+                    _bingHeroSub.Text = $"壁纸 {_wallpaperMgr.CurrentDisplayNumber}/{_wallpaperMgr.TotalCount} · 下次切换 {_wallpaperMgr.GetCountdownFormatted()}";
+
+                if (!force && wpPath.Equals(_bingPreviewPath, StringComparison.OrdinalIgnoreCase)) return;
+                _bingPreviewPath = wpPath;
+                int gen = ++_bingPreviewGen;
+
+                System.Threading.Tasks.Task.Run(() =>
+                {
+                    Image thumb = null;
+                    try
+                    {
+                        var img = new Image();
+                        if (img.Load(wpPath) == Error.Ok)
+                        {
+                            int w = img.GetWidth(), h = img.GetHeight();
+                            if (w > 460)
+                            {
+                                int nh = Math.Max(1, (int)Math.Round(h * (460.0 / w)));
+                                img.Resize(460, nh, Image.Interpolation.Bilinear);
+                            }
+                            thumb = img;
+                        }
+                    }
+                    catch { }
+                    Callable.From(() =>
+                    {
+                        if (gen != _bingPreviewGen || !IsInstanceValid(this) || _bingHeroPreview == null || !IsInstanceValid(_bingHeroPreview)) return;
+                        if (thumb != null)
+                        {
+                            _bingHeroPreview.StretchMode = TextureRect.StretchModeEnum.KeepAspectCovered;
+                            _bingHeroPreview.Texture = ImageTexture.CreateFromImage(thumb);
+                        }
+                    }).CallDeferred();
+                });
+            }
+            else
+            {
+                var skin = _skinMgr?.FindById(_cfg?.ActiveSkinId);
+                if (_bingHeroCaption != null && IsInstanceValid(_bingHeroCaption))
+                    _bingHeroCaption.Text = skin?.DisplayName ?? "敦煌飞天桌面精灵";
+                if (_bingHeroSub != null && IsInstanceValid(_bingHeroSub))
+                    _bingHeroSub.Text = _wallpaperMgr != null && _wallpaperMgr.TotalCount > 0
+                        ? $"图库共 {_wallpaperMgr.TotalCount} 张壁纸（点击右侧按钮立即切图）"
+                        : "点击「壁纸轮播」添加图片目录，即可体验 Bing 同款壁纸预览";
+
+                string fallbackKey = "SKIN:" + (_cfg?.ActiveSkinId ?? "");
+                if (!force && fallbackKey == _bingPreviewPath) return;
+                _bingPreviewPath = fallbackKey;
+                if (_preloadedAvatarSrc != null)
+                {
+                    _bingHeroPreview.StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered;
+                    _bingHeroPreview.Texture = ImageTexture.CreateFromImage(_preloadedAvatarSrc);
+                }
+            }
         }
 
         private void EnsureTabBuilt(int idx)
@@ -1104,8 +1273,9 @@ namespace FeitianDesktop
             _wallpaperCountLabel = MakeLabel("0 / 0 (共 0 张)", 13, _theme.TextMuted);
             navRow.AddChild(_wallpaperCountLabel);
 
-            var optRow = new HBoxContainer();
-            optRow.AddThemeConstantOverride("separation", 12);
+            var optRow = new HFlowContainer();
+            optRow.AddThemeConstantOverride("h_separation", 10);
+            optRow.AddThemeConstantOverride("v_separation", 6);
             box.AddChild(optRow);
 
             _cbWallpaperEnabled = MakeCheckBox("启用自定义壁纸", _cfg.CustomWallpaperEnabled);
@@ -1145,8 +1315,9 @@ namespace FeitianDesktop
 
             box.AddChild(new ColorRect { CustomMinimumSize = new Vector2(0, 1), Color = _theme.Divider });
 
-            var intRow = new HBoxContainer();
-            intRow.AddThemeConstantOverride("separation", 6);
+            var intRow = new HFlowContainer();
+            intRow.AddThemeConstantOverride("h_separation", 6);
+            intRow.AddThemeConstantOverride("v_separation", 6);
             box.AddChild(intRow);
             intRow.AddChild(MakeLabel("切换间隔", 13, _theme.TextMuted, 66));
             var intervals = new (string label, int sec)[] { ("30s", 30), ("1m", 60), ("5m", 300), ("15m", 900), ("30m", 1800), ("1h", 3600) };
@@ -1167,8 +1338,9 @@ namespace FeitianDesktop
                 _intervalButtons[captured] = b;
             }
 
-            var fitRow = new HBoxContainer();
-            fitRow.AddThemeConstantOverride("separation", 6);
+            var fitRow = new HFlowContainer();
+            fitRow.AddThemeConstantOverride("h_separation", 6);
+            fitRow.AddThemeConstantOverride("v_separation", 6);
             box.AddChild(fitRow);
             fitRow.AddChild(MakeLabel("缩放模式", 13, _theme.TextMuted, 66));
             var fits = new (string label, WallpaperFitMode mode)[]
@@ -1196,8 +1368,9 @@ namespace FeitianDesktop
                 _fitButtons[captured] = b;
             }
 
-            var msRow = new HBoxContainer();
-            msRow.AddThemeConstantOverride("separation", 6);
+            var msRow = new HFlowContainer();
+            msRow.AddThemeConstantOverride("h_separation", 6);
+            msRow.AddThemeConstantOverride("v_separation", 6);
             box.AddChild(msRow);
             msRow.AddChild(MakeLabel("多屏显示", 13, _theme.TextMuted, 66));
             var msModes = new (string label, WallpaperMultiScreenMode mode)[]
@@ -1521,6 +1694,7 @@ namespace FeitianDesktop
 
             UpdateSegmentGroups();
             RebuildFolderListUI();
+            RefreshBingHeroPreview();
         }
 
         private void UpdateSegmentGroups()
@@ -1614,6 +1788,11 @@ namespace FeitianDesktop
             {
                 if (_activeFileDialog == fd) _activeFileDialog = null;
                 if (IsInstanceValid(fd)) fd.QueueFree();
+                if (_consoleWin != null && IsInstanceValid(_consoleWin) && _consoleWin.Visible)
+                {
+                    _consoleWin.AlwaysOnTop = true;
+                    _consoleWin.GrabFocus();
+                }
             }
             fd.DirSelected += dir =>
             {
@@ -1664,6 +1843,11 @@ namespace FeitianDesktop
             {
                 if (_activeFileDialog == fd) _activeFileDialog = null;
                 if (IsInstanceValid(fd)) fd.QueueFree();
+                if (_consoleWin != null && IsInstanceValid(_consoleWin) && _consoleWin.Visible)
+                {
+                    _consoleWin.AlwaysOnTop = true;
+                    _consoleWin.GrabFocus();
+                }
             }
             fd.FileSelected += path => { if (IsInstanceValid(this)) onSelected?.Invoke(new[] { path }); CloseDialog(); };
             fd.FilesSelected += paths => { if (IsInstanceValid(this)) onSelected?.Invoke(paths); CloseDialog(); };
@@ -2039,21 +2223,25 @@ namespace FeitianDesktop
 
         public void ShowConsole()
         {
+            Vector2I sz = ComputeTrayPopoverSizeAndPos(out Vector2I pos);
+            _consoleWin.Size = sz;
+            _consoleWin.Position = pos;
+            _consoleWin.AlwaysOnTop = true;
             _consoleWin.Visible = true;
+            RefreshBingHeroPreview();
             CallDeferred(nameof(ApplyConsoleTaskbarHidden));
             _consoleWin.GrabFocus();
         }
 
         public void ToggleConsole()
         {
-            _consoleWin.Visible = !_consoleWin.Visible;
-            if (_consoleWin.Visible)
+            if (!_consoleWin.Visible)
             {
-                CallDeferred(nameof(ApplyConsoleTaskbarHidden));
-                _consoleWin.GrabFocus();
+                ShowConsole();
             }
             else
             {
+                _consoleWin.Visible = false;
                 CancelRebinding(silent: true);
             }
         }
