@@ -372,6 +372,38 @@ namespace FeitianDesktop
                 return _listViewHwnd != IntPtr.Zero && IsWindow(_listViewHwnd);
         }
 
+        public (long hwnd, uint pid) GetTaskbarIdentity()
+        {
+            IntPtr h = FindWindow("Shell_TrayWnd", null);
+            if (h == IntPtr.Zero) return (0, 0);
+            GetWindowThreadProcessId(h, out uint pid);
+            return (h.ToInt64(), pid);
+        }
+
+        public static bool DetectTaskbarRestart(ref long trackedHwnd, ref uint trackedPid, long currentHwnd, uint currentPid)
+        {
+            if (currentHwnd == 0) return false;
+            if (trackedHwnd == 0)
+            {
+                trackedHwnd = currentHwnd;
+                trackedPid = currentPid;
+                return false;
+            }
+            if (trackedHwnd != currentHwnd || (trackedPid != 0 && currentPid != 0 && trackedPid != currentPid))
+            {
+                trackedHwnd = currentHwnd;
+                trackedPid = currentPid;
+                return true;
+            }
+            return false;
+        }
+
+        public static bool IsOutsideVirtualDesktop(int scrX, int scrY, int vx, int vy, int vw, int vh, int margin = 100)
+        {
+            return scrX < vx - margin || scrX > vx + vw + margin ||
+                   scrY < vy - margin || scrY > vy + vh + margin;
+        }
+
         public static string MakeLedgerKey(string label, string filePath, int fallbackIndex = 0)
         {
             if (!string.IsNullOrWhiteSpace(filePath))
@@ -1187,10 +1219,7 @@ namespace FeitianDesktop
                 {
                     POINT actualScr = ClientToScreenSafe(actualCx, actualCy);
                     // Verify the icon truly moved outside the ENTIRE virtual desktop (not onto a secondary monitor!)
-                    bool outsideVirtualDesktop =
-                        actualScr.X < vx - 100 || actualScr.X > vx + vw + 100 ||
-                        actualScr.Y < vy - 100 || actualScr.Y > vy + vh + 100;
-                    if (outsideVirtualDesktop)
+                    if (IsOutsideVirtualDesktop(actualScr.X, actualScr.Y, vx, vy, vw, vh))
                     {
                         movedOffscreen = true;
                         break;
@@ -1200,6 +1229,24 @@ namespace FeitianDesktop
 
             if (!movedOffscreen)
             {
+                // CRITICAL: If Windows clamped any offscreen attempt onto a secondary monitor (e.g. Align-to-Grid),
+                // roll the icon immediately back to its original slot so it is NEVER stranded on another screen!
+                if (writeEverSucceeded)
+                {
+                    POINT rollbackClient = ScreenToClientSafe(origScrX, origScrY);
+                    if (!SetDesktopIconPosition(icon.ListViewIndex, rollbackClient.X, rollbackClient.Y, use32: true))
+                        SetDesktopIconPosition(icon.ListViewIndex, rollbackClient.X, rollbackClient.Y, use32: false);
+                    var rollbackDirty = new RECT
+                    {
+                        Left = Math.Max(0, rollbackClient.X - 40),
+                        Top = Math.Max(0, rollbackClient.Y - 40),
+                        Right = rollbackClient.X + 130,
+                        Bottom = rollbackClient.Y + 140
+                    };
+                    InvalidateRect(_listViewHwnd, ref rollbackDirty, true);
+                    UpdateWindow(_listViewHwnd);
+                }
+
                 _recoveryLedger.Remove(ledgerKey);
                 SaveRecoveryLedgerAtomic();
                 LastDesktopError = !writeEverSucceeded

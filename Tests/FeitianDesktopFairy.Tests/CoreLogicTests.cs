@@ -167,5 +167,44 @@ namespace FeitianDesktopFairy.Tests
             cfg.Sanitize();
             Assert.Equal("large", cfg.FairySizePreset);
         }
+
+        [Fact]
+        public void Win32DesktopBridge_DetectTaskbarRestart_TracksExplorerRestartAcrossMissingWindow()
+        {
+            long hwnd = 0;
+            uint pid = 0;
+
+            // Initial capture does not trigger restart
+            Assert.False(Win32DesktopBridge.DetectTaskbarRestart(ref hwnd, ref pid, 1001, 5000));
+            Assert.Equal(1001, hwnd);
+            Assert.Equal(5000u, pid);
+
+            // Stable taskbar
+            Assert.False(Win32DesktopBridge.DetectTaskbarRestart(ref hwnd, ref pid, 1001, 5000));
+
+            // Explorer momentarily gone (hwnd=0) must NOT clobber tracked identity
+            Assert.False(Win32DesktopBridge.DetectTaskbarRestart(ref hwnd, ref pid, 0, 0));
+            Assert.Equal(1001, hwnd);
+            Assert.Equal(5000u, pid);
+
+            // Explorer returns with new hwnd & pid -> detected!
+            Assert.True(Win32DesktopBridge.DetectTaskbarRestart(ref hwnd, ref pid, 2002, 6000));
+            Assert.Equal(2002, hwnd);
+            Assert.Equal(6000u, pid);
+
+            // Even if Windows reuses hwnd, a new pid still triggers restart
+            Assert.True(Win32DesktopBridge.DetectTaskbarRestart(ref hwnd, ref pid, 2002, 7000));
+            Assert.Equal(7000u, pid);
+        }
+
+        [Fact]
+        public void Win32DesktopBridge_IsOutsideVirtualDesktop_RejectsSecondaryMonitorCoords()
+        {
+            // Dual-monitor virtual desktop: DISPLAY1 (3440x1440) + DISPLAY2 (2160x3840) => 0..5600 x 0..3840
+            Assert.False(Win32DesktopBridge.IsOutsideVirtualDesktop(5500, 3700, 0, 0, 5600, 3840));
+            Assert.False(Win32DesktopBridge.IsOutsideVirtualDesktop(3500, 200, 0, 0, 5600, 3840));
+            Assert.True(Win32DesktopBridge.IsOutsideVirtualDesktop(8000, 6240, 0, 0, 5600, 3840));
+            Assert.True(Win32DesktopBridge.IsOutsideVirtualDesktop(-4000, -4000, 0, 0, 5600, 3840));
+        }
     }
 }

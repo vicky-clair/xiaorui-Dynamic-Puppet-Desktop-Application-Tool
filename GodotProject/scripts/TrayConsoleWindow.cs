@@ -328,6 +328,30 @@ namespace FeitianDesktop
             _trayIcon.Menu = _trayMenu.GetPath();
         }
 
+        /// <summary>
+        /// Re-registers the Windows system tray StatusIndicator after explorer.exe restarts
+        /// (Godot's StatusIndicator does not automatically re-add itself on TaskbarCreated).
+        /// </summary>
+        public void RecreateSystemTray()
+        {
+            if (_trayIcon != null && IsInstanceValid(_trayIcon))
+            {
+                _trayIcon.Menu = new NodePath();
+                RemoveChild(_trayIcon);
+                _trayIcon.QueueFree();
+            }
+            _trayIcon = null;
+
+            if (_trayMenu != null && IsInstanceValid(_trayMenu))
+            {
+                RemoveChild(_trayMenu);
+                _trayMenu.QueueFree();
+            }
+            _trayMenu = null;
+
+            BuildSystemTray();
+        }
+
         private Vector2I ComputeTrayPopoverSizeAndPos(out Vector2I winPos)
         {
             int primary = DisplayServer.GetPrimaryScreen();

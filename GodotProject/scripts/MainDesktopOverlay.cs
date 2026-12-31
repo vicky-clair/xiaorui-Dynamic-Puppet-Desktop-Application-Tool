@@ -75,6 +75,8 @@ namespace FeitianDesktop
         private bool _iconScanInFlight;
         private bool _hasRealDesktopIcons;
         private float _shellHealthTimer;
+        private long _lastTaskbarHwnd;
+        private uint _lastTaskbarPid;
 
         public override void _Ready()
         {
@@ -162,6 +164,7 @@ namespace FeitianDesktop
             AddChild(_trayConsole);
             _trayConsole.SetPreloadedAvatarSource(_fairy2D.IdleSourceImage, _cfg.ActiveSkinId);
             _trayConsole.Initialize(_cfg, _hotkeys, _skins, _wallpaper);
+            (_lastTaskbarHwnd, _lastTaskbarPid) = _desktop.GetTaskbarIdentity();
             WireConsoleEvents();
             _wallpaper.OnGalleryStateChanged += () => _trayConsole.RefreshWallpaperUI();
 
@@ -497,6 +500,24 @@ namespace FeitianDesktop
                 bool topologyChanged = curFull != _fullMonitorRect
                     || (curUsable.Size.X > 200 && curUsable.Size.Y > 200 && (curUsable.Position != _monitorRect.Position || Mathf.Abs(curUsable.Size.Y - _monitorRect.Size.Y) > 4))
                     || Mathf.Abs(curDpiScale - _dpiScale) > 0.05f;
+                var (curTrayHwnd, curTrayPid) = _desktop.GetTaskbarIdentity();
+                bool taskbarRestarted = Win32DesktopBridge.DetectTaskbarRestart(
+                    ref _lastTaskbarHwnd, ref _lastTaskbarPid, curTrayHwnd, curTrayPid);
+
+                if (taskbarRestarted)
+                {
+                    AppLogger.Warn($"Windows Explorer taskbar recreated (hwnd={curTrayHwnd}, pid={curTrayPid}); rebuilding system tray and re-binding desktop.");
+                    _trayConsole.RecreateSystemTray();
+                    if (!_cfg.VisualOnlyMode)
+                    {
+                        ClearFallenBodies();
+                        ResetToIdle();
+                        _desktop.ResetMovedIconsAndRecoverOnExplorerRestart();
+                        StartAsyncDesktopIconsScan();
+                    }
+                    _desktop.KeepBehindNormalApps(force: true);
+                }
+
                 if (topologyChanged)
                 {
                     AppLogger.Info($"Display topology/DPI changed: {_fullMonitorRect} -> {curFull}, usable={curUsable}, dpiScale={curDpiScale:F2}");
@@ -507,7 +528,7 @@ namespace FeitianDesktop
                     if (!_cfg.VisualOnlyMode) StartAsyncDesktopIconsScan();
                     _fairyPos = ClampFairyCenter(_fairyPos);
                 }
-                else if (!_cfg.VisualOnlyMode && _hasRealDesktopIcons && !_iconScanInFlight && !_desktop.IsListViewAlive())
+                else if (!taskbarRestarted && !_cfg.VisualOnlyMode && _hasRealDesktopIcons && !_iconScanInFlight && !_desktop.IsListViewAlive())
                 {
                     AppLogger.Warn("Windows Explorer SysListView32 invalidated (explorer.exe restarted); re-binding.");
                     ClearFallenBodies();
