@@ -200,6 +200,8 @@ namespace FeitianDesktop
         private string _bingPreviewPath = "";
         private int _bingPreviewGen;
         private bool _consolePinned;
+        private bool _suppressFocusHide;
+        private float _consoleOpenGuardTimer = 0.65f;
         private bool _isDraggingConsole;
         private Vector2I _dragStartMouse;
         private Vector2I _dragStartWinPos;
@@ -365,14 +367,16 @@ namespace FeitianDesktop
                 CancelRebinding(silent: true);
                 _consoleWin.Visible = false;
             };
-            // Bing Wallpaper 同款失焦自动收起（已固定、正在拖动、打开文件选择器或修改快捷键时不收起）
+            // Bing Wallpaper 同款失焦自动收起（刚打开保护期、已固定、正在拖动、打开文件选择器或隐藏任务栏切换期间绝不误关！）
             _consoleWin.FocusExited += () =>
             {
                 CancelRebinding(silent: true);
-                if (!_consolePinned && !_isDraggingConsole && _activeFileDialog == null && _consoleWin != null && _consoleWin.Visible)
+                if (!_suppressFocusHide && _consoleOpenGuardTimer <= 0f && !_consolePinned &&
+                    !_isDraggingConsole && _activeFileDialog == null && _consoleWin != null && _consoleWin.Visible)
                     _consoleWin.Visible = false;
             };
             AddChild(_consoleWin);
+            _consoleOpenGuardTimer = 0.65f;
             CallDeferred(nameof(ApplyConsoleTaskbarHidden));
         }
 
@@ -380,8 +384,17 @@ namespace FeitianDesktop
         {
             if (_consoleWin != null && _consoleWin.Visible && _consoleWin.GetWindowId() != 0)
             {
-                long hwnd = DisplayServer.WindowGetNativeHandle(DisplayServer.HandleType.WindowHandle, _consoleWin.GetWindowId());
-                Win32DesktopBridge.HideWindowFromTaskbar(hwnd, activateAfter: true);
+                _suppressFocusHide = true;
+                try
+                {
+                    long hwnd = DisplayServer.WindowGetNativeHandle(DisplayServer.HandleType.WindowHandle, _consoleWin.GetWindowId());
+                    Win32DesktopBridge.HideWindowFromTaskbar(hwnd, activateAfter: true);
+                    _consoleWin.GrabFocus();
+                }
+                finally
+                {
+                    _suppressFocusHide = false;
+                }
             }
         }
 
@@ -2287,6 +2300,9 @@ namespace FeitianDesktop
 
         public override void _Process(double delta)
         {
+            if (_consoleOpenGuardTimer > 0f)
+                _consoleOpenGuardTimer = MathF.Max(0f, _consoleOpenGuardTimer - (float)delta);
+
             if (_isDraggingConsole)
             {
                 if (_consoleWin == null || !_consoleWin.Visible || !Input.IsMouseButtonPressed(MouseButton.Left))
@@ -2342,6 +2358,7 @@ namespace FeitianDesktop
 
         public void ShowConsole()
         {
+            _consoleOpenGuardTimer = 0.55f;
             Vector2I sz = ComputeTrayPopoverSizeAndPos(out Vector2I defaultPos);
             _consoleWin.Size = sz;
             _consoleWin.Position = _hasCustomConsolePos ? _customConsolePos : defaultPos;

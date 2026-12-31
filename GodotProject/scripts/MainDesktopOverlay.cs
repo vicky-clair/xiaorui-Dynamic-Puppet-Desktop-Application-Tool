@@ -890,13 +890,35 @@ namespace FeitianDesktop
 
             if (standing.Count == 0)
             {
-                // Only trigger a rescan if we have NO real icons and NO active fallen icons (never overwrite active icons with demo icons!)
+                // Only trigger a rescan if we have NO real icons and NO active fallen icons
                 if (_realIcons.Count == 0 && _fallenBodies.Count == 0 && !_iconScanInFlight)
                     StartAsyncDesktopIconsScan();
                 return;
             }
 
-            _whipTargetIcon = standing[(int)(GD.Randi() % standing.Count)];
+            // 每次出招前实时向 Windows SysListView32 校对目标图标的最新索引与坐标，
+            // 即使用户刚拖拽过桌面快捷方式或增删图标，也能精准打落并准确放回新位置！
+            RealDesktopIcon picked = null;
+            bool needBackgroundRescan = false;
+            int maxTries = Math.Min(6, standing.Count);
+            for (int t = 0; t < maxTries; t++)
+            {
+                int idx = (int)(GD.Randi() % standing.Count);
+                var cand = standing[idx];
+                standing.RemoveAt(idx);
+                if (_desktop.RefreshSingleIconLivePosition(cand, _monitorRect))
+                {
+                    picked = cand;
+                    break;
+                }
+                needBackgroundRescan = true;
+            }
+
+            if (needBackgroundRescan && !_iconScanInFlight)
+                StartAsyncDesktopIconsScan();
+            if (picked == null) return;
+
+            _whipTargetIcon = picked;
             Vector2 iconCenter = _whipTargetIcon.OriginalPos + new Vector2(24f, 24f);
 
             Vector2 canvas = GetEffectiveCanvasSize();

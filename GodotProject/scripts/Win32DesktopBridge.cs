@@ -649,8 +649,11 @@ namespace FeitianDesktop
         {
             IntPtr hwnd = new(nativeWindowId);
             if (hwnd == IntPtr.Zero) return;
-            ShowWindow(hwnd, SW_HIDE);
             long exStyle = GetWindowLongPtr(hwnd, GWL_EXSTYLE).ToInt64();
+            // Already a tool window with no taskbar button — avoid redundant SW_HIDE/SW_SHOW that causes WM_KILLFOCUS!
+            if ((exStyle & WS_EX_TOOLWINDOW) != 0 && (exStyle & WS_EX_APPWINDOW) == 0)
+                return;
+            ShowWindow(hwnd, SW_HIDE);
             exStyle &= ~WS_EX_APPWINDOW;
             exStyle |= WS_EX_TOOLWINDOW;
             SetWindowLongPtr(hwnd, GWL_EXSTYLE, new IntPtr(exStyle));
@@ -1252,6 +1255,38 @@ namespace FeitianDesktop
             _movedIcons.Remove(ledgerKey);
             if (_recoveryLedger.Remove(ledgerKey))
                 SaveRecoveryLedgerAtomic();
+        }
+
+        /// <summary>
+        /// 在仙女每次准备扫落某个桌面图标前，实时重新校对该图标在 SysListView32 中的最新索引与最新坐标；
+        /// 即使用户在软件运行期间拖拽调整了桌面快捷键布局、增删或排序图标，也能精准命中新位置并准确放回新位置。
+        /// </summary>
+        public bool RefreshSingleIconLivePosition(RealDesktopIcon icon, Rect2I targetMonitorRect)
+        {
+            if (icon == null || _listViewHwnd == IntPtr.Zero || icon.ListViewIndex < 0) return false;
+            if (!IsListViewAlive()) return false;
+
+            int liveIdx = icon.ListViewIndex;
+            if (!string.IsNullOrEmpty(icon.Label))
+            {
+                var liveMap = BuildLiveLabelIndexMap(_listViewHwnd);
+                if (!liveMap.TryGetValue(icon.Label, out var indices) || indices.Count == 0)
+                    return false; // Icon was deleted or renamed on desktop
+                if (!indices.Contains(liveIdx))
+                    liveIdx = indices[0];
+            }
+
+            if (!TryGetDesktopIconPosition(liveIdx, out int cx, out int cy))
+                return false;
+
+            POINT scr = ClientToScreenSafe(cx, cy);
+            if (scr.X < targetMonitorRect.Position.X || scr.X >= targetMonitorRect.End.X ||
+                scr.Y < targetMonitorRect.Position.Y || scr.Y >= targetMonitorRect.End.Y)
+                return false; // Icon moved to another monitor or offscreen
+
+            icon.ListViewIndex = liveIdx;
+            icon.OriginalPos = new Vector2(scr.X - targetMonitorRect.Position.X, scr.Y - targetMonitorRect.Position.Y);
+            return true;
         }
 
         private bool TryGetDesktopIconPosition(int index, out int x, out int y)
