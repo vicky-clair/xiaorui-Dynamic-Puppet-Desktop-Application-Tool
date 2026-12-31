@@ -199,6 +199,13 @@ namespace FeitianDesktop
         private Label _bingHeroSub;
         private string _bingPreviewPath = "";
         private int _bingPreviewGen;
+        private bool _consolePinned;
+        private bool _isDraggingConsole;
+        private Vector2I _dragStartMouse;
+        private Vector2I _dragStartWinPos;
+        private bool _hasCustomConsolePos;
+        private Vector2I _customConsolePos;
+        private Button _btnPinConsole;
         private VBoxContainer _contentHost;
 
         public void SetPreloadedAvatarSource(Image idleImg, string skinId)
@@ -358,11 +365,11 @@ namespace FeitianDesktop
                 CancelRebinding(silent: true);
                 _consoleWin.Visible = false;
             };
-            // Bing Wallpaper 同款失焦自动收起（打开文件选择器或修改快捷键时不收起）
+            // Bing Wallpaper 同款失焦自动收起（已固定、正在拖动、打开文件选择器或修改快捷键时不收起）
             _consoleWin.FocusExited += () =>
             {
                 CancelRebinding(silent: true);
-                if (_activeFileDialog == null && _consoleWin != null && _consoleWin.Visible)
+                if (!_consolePinned && !_isDraggingConsole && _activeFileDialog == null && _consoleWin != null && _consoleWin.Visible)
                     _consoleWin.Visible = false;
             };
             AddChild(_consoleWin);
@@ -583,6 +590,7 @@ namespace FeitianDesktop
             _bingHeroCaption = null;
             _bingHeroSub = null;
             _bingPreviewPath = "";
+            _btnPinConsole = null;
             _bannerPanel = null;
             _bannerLabel = null;
             _fairyStatusLabel = null;
@@ -624,36 +632,93 @@ namespace FeitianDesktop
             rootVBox.AddThemeConstantOverride("separation", 10);
             _rootBgPanel.AddChild(rootVBox);
 
-            // 1. Bing Wallpaper 风格极简顶栏（头像 + 标题状态 + 5 色主题点 + 关闭按钮）
+            // 1. Bing Wallpaper 风格极简顶栏（按住标题区可自由拖动，双击复位右下角 + 5 色主题点 + 图钉固定 + 关闭）
             var topBar = new HBoxContainer();
             topBar.AddThemeConstantOverride("separation", 8);
             rootVBox.AddChild(topBar);
 
-            var avatarFrame = new PanelContainer { CustomMinimumSize = new Vector2(32, 32), SizeFlagsVertical = Control.SizeFlags.ShrinkCenter };
+            var dragArea = new HBoxContainer
+            {
+                SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+                MouseFilter = Control.MouseFilterEnum.Stop,
+                MouseDefaultCursorShape = Control.CursorShape.Move,
+                TooltipText = "按住左键可自由拖动控制台；双击可复位回右下角"
+            };
+            dragArea.AddThemeConstantOverride("separation", 8);
+            dragArea.GuiInput += ev =>
+            {
+                if (ev is InputEventMouseButton mb && mb.ButtonIndex == MouseButton.Left)
+                {
+                    if (mb.Pressed)
+                    {
+                        if (mb.DoubleClick)
+                        {
+                            _isDraggingConsole = false;
+                            _hasCustomConsolePos = false;
+                            Vector2I sz = ComputeTrayPopoverSizeAndPos(out Vector2I pos);
+                            _consoleWin.Size = sz;
+                            _consoleWin.Position = pos;
+                            ShowToast("📍 控制台已复位至屏幕右下角");
+                        }
+                        else
+                        {
+                            _isDraggingConsole = true;
+                            _dragStartMouse = DisplayServer.MouseGetPosition();
+                            _dragStartWinPos = _consoleWin.Position;
+                        }
+                    }
+                    else
+                    {
+                        _isDraggingConsole = false;
+                    }
+                }
+            };
+            topBar.AddChild(dragArea);
+
+            var avatarFrame = new PanelContainer
+            {
+                CustomMinimumSize = new Vector2(32, 32),
+                SizeFlagsVertical = Control.SizeFlags.ShrinkCenter,
+                MouseFilter = Control.MouseFilterEnum.Ignore
+            };
             avatarFrame.AddThemeStyleboxOverride("panel", MakeBox(_theme.AccentSoft, _theme.Accent, 1, 16, 1, 1, 1, 1));
-            topBar.AddChild(avatarFrame);
+            dragArea.AddChild(avatarFrame);
 
             _heroAvatar = new TextureRect
             {
                 Texture = LoadHeroAvatarTexture(),
                 ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
                 StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered,
-                CustomMinimumSize = new Vector2(28, 28)
+                CustomMinimumSize = new Vector2(28, 28),
+                MouseFilter = Control.MouseFilterEnum.Ignore
             };
             avatarFrame.AddChild(_heroAvatar);
 
-            var titleCol = new VBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, Alignment = BoxContainer.AlignmentMode.Center };
+            var titleCol = new VBoxContainer
+            {
+                SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+                Alignment = BoxContainer.AlignmentMode.Center,
+                MouseFilter = Control.MouseFilterEnum.Ignore
+            };
             titleCol.AddThemeConstantOverride("separation", 1);
-            topBar.AddChild(titleCol);
+            dragArea.AddChild(titleCol);
 
-            titleCol.AddChild(MakeLabel("敦煌飞天 · 桌面精灵", 14, _theme.TextPrimary));
+            var titleLbl = MakeLabel("敦煌飞天 · 桌面精灵", 14, _theme.TextPrimary);
+            titleLbl.MouseFilter = Control.MouseFilterEnum.Ignore;
+            titleCol.AddChild(titleLbl);
 
-            var liveRow = new HBoxContainer();
+            var liveRow = new HBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
             liveRow.AddThemeConstantOverride("separation", 5);
             titleCol.AddChild(liveRow);
-            _heroStatusDot = new Panel { CustomMinimumSize = new Vector2(8, 8), SizeFlagsVertical = Control.SizeFlags.ShrinkCenter };
+            _heroStatusDot = new Panel
+            {
+                CustomMinimumSize = new Vector2(8, 8),
+                SizeFlagsVertical = Control.SizeFlags.ShrinkCenter,
+                MouseFilter = Control.MouseFilterEnum.Ignore
+            };
             liveRow.AddChild(_heroStatusDot);
             _heroStatusText = MakeLabel("凌空悬停", 11, _theme.TextMuted);
+            _heroStatusText.MouseFilter = Control.MouseFilterEnum.Ignore;
             liveRow.AddChild(_heroStatusText);
 
             // Compact 5-color theme dots
@@ -680,6 +745,25 @@ namespace FeitianDesktop
                 dot.Pressed += () => ApplyTheme(capturedId);
                 swatchRow.AddChild(dot);
             }
+
+            _btnPinConsole = new Button
+            {
+                Text = "📌",
+                CustomMinimumSize = new Vector2(26, 26),
+                TooltipText = "固定控制台（点亮后点击桌面其他地方不会自动收起）",
+                FocusMode = Control.FocusModeEnum.None,
+                MouseDefaultCursorShape = Control.CursorShape.PointingHand,
+                SizeFlagsVertical = Control.SizeFlags.ShrinkCenter
+            };
+            _btnPinConsole.AddThemeFontSizeOverride("font_size", 12);
+            StylePinButton();
+            _btnPinConsole.Pressed += () =>
+            {
+                _consolePinned = !_consolePinned;
+                StylePinButton();
+                ShowToast(_consolePinned ? "📌 已固定控制台（失焦不会自动收起）" : "✓ 已取消固定（失焦自动收起至托盘）");
+            };
+            topBar.AddChild(_btnPinConsole);
 
             var btnClose = new Button
             {
@@ -2182,8 +2266,43 @@ namespace FeitianDesktop
             if (!silent) ShowToast("ℹ 已取消快捷键修改");
         }
 
+        private void StylePinButton()
+        {
+            if (_btnPinConsole == null || !IsInstanceValid(_btnPinConsole)) return;
+            if (_consolePinned)
+            {
+                SetAllButtonFontColors(_btnPinConsole, Colors.White);
+                _btnPinConsole.AddThemeStyleboxOverride("normal", MakeBox(_theme.Accent, _theme.AccentHover, 1, 8, 0, 0, 0, 0));
+                _btnPinConsole.AddThemeStyleboxOverride("hover", MakeBox(_theme.AccentHover, _theme.AccentPressed, 1, 8, 0, 0, 0, 0));
+                _btnPinConsole.AddThemeStyleboxOverride("pressed", MakeBox(_theme.AccentPressed, _theme.AccentPressed, 1, 8, 0, 0, 0, 0));
+            }
+            else
+            {
+                SetAllButtonFontColors(_btnPinConsole, _theme.TextMuted, _theme.TextPrimary);
+                _btnPinConsole.AddThemeStyleboxOverride("normal", MakeBox(Colors.Transparent, Colors.Transparent, 0, 8, 0, 0, 0, 0));
+                _btnPinConsole.AddThemeStyleboxOverride("hover", MakeBox(_theme.PillNeutralHover, Colors.Transparent, 0, 8, 0, 0, 0, 0));
+                _btnPinConsole.AddThemeStyleboxOverride("pressed", MakeBox(_theme.PillNeutralPressed, Colors.Transparent, 0, 8, 0, 0, 0, 0));
+            }
+        }
+
         public override void _Process(double delta)
         {
+            if (_isDraggingConsole)
+            {
+                if (_consoleWin == null || !_consoleWin.Visible || !Input.IsMouseButtonPressed(MouseButton.Left))
+                {
+                    _isDraggingConsole = false;
+                }
+                else
+                {
+                    Vector2I cur = DisplayServer.MouseGetPosition();
+                    Vector2I nextPos = _dragStartWinPos + (cur - _dragStartMouse);
+                    _consoleWin.Position = nextPos;
+                    _customConsolePos = nextPos;
+                    _hasCustomConsolePos = true;
+                }
+            }
+
             if (_toastTimer > 0f)
             {
                 _toastTimer -= (float)delta;
@@ -2223,9 +2342,9 @@ namespace FeitianDesktop
 
         public void ShowConsole()
         {
-            Vector2I sz = ComputeTrayPopoverSizeAndPos(out Vector2I pos);
+            Vector2I sz = ComputeTrayPopoverSizeAndPos(out Vector2I defaultPos);
             _consoleWin.Size = sz;
-            _consoleWin.Position = pos;
+            _consoleWin.Position = _hasCustomConsolePos ? _customConsolePos : defaultPos;
             _consoleWin.AlwaysOnTop = true;
             _consoleWin.Visible = true;
             RefreshBingHeroPreview();
