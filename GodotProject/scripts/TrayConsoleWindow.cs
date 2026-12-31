@@ -41,6 +41,7 @@ namespace FeitianDesktop
         public event Action<string> OnActionRequested;
         public event Action<int> OnMonitorSelected;
         public event Action<string> OnSkinSelected;
+        public event Action<string> OnFairySizePresetSelected;
         public event Action OnSkinsRefreshRequested;
         public event Action<bool> OnWallpaperConfigChanged;
         public event Action OnWallpaperPrevRequested;
@@ -161,6 +162,7 @@ namespace FeitianDesktop
         private readonly Dictionary<int, Button> _tabButtons = new();
         private readonly Dictionary<int, Control> _tabPages = new();
         private readonly Dictionary<int, Button> _intervalButtons = new();
+        private readonly Dictionary<string, Button> _sizePresetButtons = new();
         private readonly Dictionary<WallpaperFitMode, Button> _fitButtons = new();
         private readonly Dictionary<WallpaperMultiScreenMode, Button> _multiScreenButtons = new();
         private readonly Dictionary<string, Button> _hotkeyButtons = new();
@@ -577,6 +579,7 @@ namespace FeitianDesktop
             _tabButtons.Clear();
             _tabPages.Clear();
             _intervalButtons.Clear();
+            _sizePresetButtons.Clear();
             _fitButtons.Clear();
             _multiScreenButtons.Clear();
             _hotkeyButtons.Clear();
@@ -879,6 +882,35 @@ namespace FeitianDesktop
                 ShowToast("📂 已打开皮肤目录 skins\\");
             };
             skinRow.AddChild(btnOpenSkins);
+
+            // Fairy size preset row (小号 / 中号 / 大号) with strict screen-edge adaptation
+            var sizeRow = new HBoxContainer();
+            sizeRow.AddThemeConstantOverride("separation", 8);
+            fairyBox.AddChild(sizeRow);
+            sizeRow.AddChild(MakeLabel("人物大小", 13, _theme.TextMuted, 68));
+            var sizePresets = new (string key, string label)[]
+            {
+                ("small", "小号"),
+                ("medium", "中号（推荐）"),
+                ("large", "大号")
+            };
+            foreach (var (sKey, sLabel) in sizePresets)
+            {
+                string capturedKey = sKey;
+                string capturedLabel = sLabel;
+                bool active = (_cfg?.FairySizePreset ?? "medium") == capturedKey;
+                var btn = MakePillButton(capturedLabel, active, 78);
+                btn.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+                btn.Pressed += () =>
+                {
+                    foreach (var kv in _sizePresetButtons)
+                        StylePillButton(kv.Value, kv.Key == capturedKey);
+                    OnFairySizePresetSelected?.Invoke(capturedKey);
+                    ShowToast($"📐 已切换人物大小：{capturedLabel}（自动适配当前屏幕边界）");
+                };
+                sizeRow.AddChild(btn);
+                _sizePresetButtons[capturedKey] = btn;
+            }
 
             // Monitor selector row
             var monRow = new HBoxContainer();

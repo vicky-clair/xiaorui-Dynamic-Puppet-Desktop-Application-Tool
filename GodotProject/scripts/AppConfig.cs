@@ -55,6 +55,7 @@ namespace FeitianDesktop
 
         // Skin & UI Theme
         public string ActiveSkinId { get; set; } = "dunhuang_feitian_photoreal";
+        public string FairySizePreset { get; set; } = "medium"; // small, medium, large
         public string UiThemeId { get; set; } = "cloud_blue"; // cloud_blue, dunhuang_jade, sakura_pink, violet_mist, obsidian_dark
 
         // ===== 壁纸轮播与多屏显示配置 =====
@@ -95,6 +96,8 @@ namespace FeitianDesktop
 
             if (string.IsNullOrWhiteSpace(UiThemeId)) UiThemeId = "cloud_blue";
             if (string.IsNullOrWhiteSpace(ActiveSkinId)) ActiveSkinId = "dunhuang_feitian_photoreal";
+            if (FairySizePreset != "small" && FairySizePreset != "medium" && FairySizePreset != "large")
+                FairySizePreset = "medium";
             if (SlideshowIntervalSec < 10) SlideshowIntervalSec = 60;
             AutoRestoreThreshold = Math.Clamp(AutoRestoreThreshold, 1, 20);
             if (float.IsNaN(RestoreWaitSeconds) || float.IsInfinity(RestoreWaitSeconds)) RestoreWaitSeconds = 3.5f;

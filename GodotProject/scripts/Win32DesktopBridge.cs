@@ -987,19 +987,40 @@ namespace FeitianDesktop
 
         public List<RealDesktopIcon> ReadRealDesktopIcons(Rect2I targetMonitorRect)
         {
+            LastDesktopError = "";
             var result = new List<RealDesktopIcon>();
             IntPtr lvHwnd = FindDesktopListView();
             lock (_listViewLock) _listViewHwnd = lvHwnd;
-            if (lvHwnd == IntPtr.Zero) return BuildFallbackDemoIcons();
+            if (lvHwnd == IntPtr.Zero)
+            {
+                LastDesktopError = "未检测到 Windows 原生桌面图标层（可能被第三方桌面整理/美化软件接管），仙女已保持纯悬停展示";
+                AppLogger.Warn("ReadRealDesktopIcons: FindDesktopListView returned Zero.");
+                return result;
+            }
 
             if (!SafeSendMessage(lvHwnd, LVM_GETITEMCOUNT, IntPtr.Zero, IntPtr.Zero, out IntPtr countPtr))
-                return BuildFallbackDemoIcons();
+            {
+                LastDesktopError = "无法通信桌面图标进程（Explorer 无响应或被安全软件拦截），仙女已保持纯悬停展示";
+                AppLogger.Warn("ReadRealDesktopIcons: LVM_GETITEMCOUNT failed or timed out.");
+                return result;
+            }
             int count = (int)countPtr;
-            if (count <= 0) return BuildFallbackDemoIcons();
+            if (count <= 0)
+            {
+                LastDesktopError = "当前桌面未发现原生图标（或已隐藏桌面图标 / 被第三方桌面整理工具接管）";
+                AppLogger.Info("ReadRealDesktopIcons: LVM_GETITEMCOUNT returned 0.");
+                return result;
+            }
 
             GetWindowThreadProcessId(lvHwnd, out uint pid);
             IntPtr hProc = OpenProcess(PROCESS_VM_OPERATION | PROCESS_VM_READ | PROCESS_VM_WRITE, false, pid);
-            if (hProc == IntPtr.Zero) return BuildFallbackDemoIcons();
+            if (hProc == IntPtr.Zero)
+            {
+                int err = Marshal.GetLastWin32Error();
+                LastDesktopError = $"被安全软件拦截或权限不足无法读取桌面图标（Win32 错误码 {err}），请将本程序加入安全软件白名单或右键“以管理员身份运行”";
+                AppLogger.Warn($"ReadRealDesktopIcons: OpenProcess(explorer pid={pid}) denied, Win32Error={err}.");
+                return result;
+            }
 
             IntPtr ptMem = IntPtr.Zero;
             IntPtr lvMem = IntPtr.Zero;
@@ -1012,7 +1033,12 @@ namespace FeitianDesktop
                 lvMem = VirtualAllocEx(hProc, IntPtr.Zero, 128, MEM_COMMIT, PAGE_READWRITE);
                 txtMem = VirtualAllocEx(hProc, IntPtr.Zero, 520, MEM_COMMIT, PAGE_READWRITE);
                 if (ptMem == IntPtr.Zero || lvMem == IntPtr.Zero || txtMem == IntPtr.Zero)
-                    return BuildFallbackDemoIcons();
+                {
+                    int err = Marshal.GetLastWin32Error();
+                    LastDesktopError = $"桌面进程内存访问被拦截（Win32 错误码 {err}），请将本程序加入安全软件白名单";
+                    AppLogger.Warn($"ReadRealDesktopIcons: VirtualAllocEx failed, Win32Error={err}.");
+                    return result;
+                }
 
                 byte[] ptBuf = new byte[8];
                 byte[] txtBuf = new byte[520];
@@ -1074,7 +1100,12 @@ namespace FeitianDesktop
                 CloseHandle(hProc);
             }
 
-            return result.Count > 0 ? result : BuildFallbackDemoIcons();
+            if (result.Count == 0 && count > 0)
+            {
+                LastDesktopError = "当前所选屏幕上没有检测到桌面图标（图标可能位于另一块显示器，可在控制台切换显示屏幕）";
+                AppLogger.Info($"ReadRealDesktopIcons: {count} total desktop items exist, but 0 fell inside targetMonitorRect={targetMonitorRect}.");
+            }
+            return result;
         }
 
         /// <summary>
@@ -1565,15 +1596,6 @@ namespace FeitianDesktop
                 }
             }
             return ImageTexture.CreateFromImage(img);
-        }
-
-        private static List<RealDesktopIcon> BuildFallbackDemoIcons()
-        {
-            // Keep IconTexture = null so GPU textures are ALWAYS created lazily on the main thread (never on STA worker)!
-            var list = new List<RealDesktopIcon>();
-            for (int i = 0; i < 6; i++)
-                list.Add(new RealDesktopIcon { ListViewIndex = -1, Label = $"Shortcut_{i + 1}", OriginalPos = new Vector2(40, 40 + i * 96), IconTexture = null });
-            return list;
         }
     }
 }

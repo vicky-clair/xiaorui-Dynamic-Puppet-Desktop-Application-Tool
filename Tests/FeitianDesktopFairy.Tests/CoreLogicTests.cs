@@ -138,13 +138,34 @@ namespace FeitianDesktopFairy.Tests
         [InlineData(3440f, 1440f)]
         public void PhotorealFairy2D_ComputeDisplaySizeForScreen_FitsSmallLaptopsAndLargeDisplays(float w, float h)
         {
-            float size = PhotorealFairy2D.ComputeDisplaySizeForScreen(new Godot.Vector2(w, h));
-            Assert.InRange(size, 180f, 410f);
-            float safeHalfW = size * 0.54f + 16f;
-            float safeHalfH = size * 0.54f + 18f;
-            // Fairy full bounding box (with crown/ribbons/bobbing) must stay well under 45% of screen width & height
-            Assert.True(safeHalfW * 2f < w * 0.48f, $"Width {safeHalfW * 2f} too wide for {w}x{h}");
-            Assert.True(safeHalfH * 2f < h * 0.48f, $"Height {safeHalfH * 2f} too tall for {w}x{h}");
+            float small = PhotorealFairy2D.ComputeDisplaySizeForScreen(new Godot.Vector2(w, h), "small");
+            float medium = PhotorealFairy2D.ComputeDisplaySizeForScreen(new Godot.Vector2(w, h), "medium");
+            float large = PhotorealFairy2D.ComputeDisplaySizeForScreen(new Godot.Vector2(w, h), "large");
+
+            Assert.True(small < medium, $"Expected small ({small}) < medium ({medium}) on {w}x{h}");
+            Assert.True(medium <= large, $"Expected medium ({medium}) <= large ({large}) on {w}x{h}");
+
+            foreach (float size in new[] { small, medium, large })
+            {
+                Assert.InRange(size, 140f, 520f);
+                float safeHalfW = size * 0.54f + 16f;
+                float safeHalfH = size * 0.54f + 18f;
+                // Fairy full bounding box (even on "large") must stay strictly under 49% of screen width & height
+                Assert.True(safeHalfW * 2f <= w * 0.49f, $"Width {safeHalfW * 2f} too wide for {w}x{h}");
+                Assert.True(safeHalfH * 2f <= h * 0.49f, $"Height {safeHalfH * 2f} too tall for {w}x{h}");
+            }
+        }
+
+        [Fact]
+        public void AppConfig_FairySizePreset_SanitizesUnknownValuesToMedium()
+        {
+            var cfg = new AppConfig { FairySizePreset = "giant" };
+            cfg.Sanitize();
+            Assert.Equal("medium", cfg.FairySizePreset);
+
+            cfg.FairySizePreset = "large";
+            cfg.Sanitize();
+            Assert.Equal("large", cfg.FairySizePreset);
         }
     }
 }

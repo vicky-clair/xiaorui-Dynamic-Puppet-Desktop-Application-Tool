@@ -47,6 +47,7 @@ namespace FeitianDesktop
         private float _facingSign = 1f; // +1 = facing left (native art orientation), -1 = flipped facing right
         private float _hoverPhase;
         private float _displaySize = 460f; // Crisp cinematic presence on desktop (~33% of 1440p height)
+        private string _sizePreset = "medium";
         private bool _particlesEnabled = true;
 
         // Long Silk Ribbon Whip state (Screenshot 1)
@@ -160,17 +161,32 @@ namespace FeitianDesktop
             return img.Load(absPath) == Error.Ok ? img : null;
         }
 
-        public static float ComputeDisplaySizeForScreen(Vector2 screenSize)
+        public static float GetSizePresetMultiplier(string sizePreset) => sizePreset switch
         {
-            // 同时按屏幕高度与宽度等比缩放，确保 13~16 寸笔记本（含高 DPI 缩放）下仙女比例优雅且绝不超出屏幕边界
+            "small" => 0.76f,
+            "large" => 1.28f,
+            _ => 1.00f
+        };
+
+        public static float ComputeDisplaySizeForScreen(Vector2 screenSize, string sizePreset = "medium")
+        {
+            // 同时按屏幕高度与宽度等比缩放，再叠加「小号/中号/大号」倍率，
+            // 并严格按屏幕最大可用包络限幅，确保任意尺寸预设在 13~16 寸高 DPI 笔记本上也绝不超出屏幕边界！
             float byH = screenSize.Y * 0.27f;
             float byW = screenSize.X * 0.20f;
-            return Mathf.Clamp(Mathf.Min(byH, byW), 180f, 410f);
+            float baseSize = Mathf.Clamp(Mathf.Min(byH, byW), 180f, 410f);
+            float scaled = baseSize * GetSizePresetMultiplier(sizePreset);
+
+            // 确保 SafeHalfWidth*2 与 SafeHalfHeight*2 始终小于屏幕宽高的 48%（保留任务栏与飘带摆动余量）
+            float maxSafeByScreen = (Mathf.Min(screenSize.X, screenSize.Y) * 0.48f - 36f) / 1.08f;
+            float upperBound = Mathf.Clamp(maxSafeByScreen, 180f, 520f);
+            return Mathf.Clamp(scaled, 140f, upperBound);
         }
 
-        public void SetDisplaySizeForScreen(Vector2 screenSize)
+        public void SetDisplaySizeForScreen(Vector2 screenSize, string sizePreset = null)
         {
-            _displaySize = ComputeDisplaySizeForScreen(screenSize);
+            if (!string.IsNullOrEmpty(sizePreset)) _sizePreset = sizePreset;
+            _displaySize = ComputeDisplaySizeForScreen(screenSize, _sizePreset);
             UpdateSpriteScale();
         }
 

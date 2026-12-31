@@ -192,7 +192,7 @@ namespace FeitianDesktop
             {
                 _cfg.ActiveSkinId = skin.Id;
                 _fairy2D.Visible = !_isHidden;
-                _fairy2D.SetDisplaySizeForScreen(GetEffectiveCanvasSize());
+                _fairy2D.SetDisplaySizeForScreen(GetEffectiveCanvasSize(), _cfg?.FairySizePreset ?? "medium");
                 _fairy2D.SetParticlesEnabled(_cfg.EnableParticles && !_isOccludedSleeping);
             }
         }
@@ -220,6 +220,16 @@ namespace FeitianDesktop
                 _cfg.Save();
                 ApplyActiveSkin(skinId);
                 _trayConsole.SetPreloadedAvatarSource(_fairy2D.IdleSourceImage, _cfg.ActiveSkinId);
+                UpdateStatus();
+            };
+            _trayConsole.OnFairySizePresetSelected += preset =>
+            {
+                _cfg.FairySizePreset = preset;
+                _cfg.Save();
+                Vector2 canvas = GetEffectiveCanvasSize();
+                _fairy2D?.SetDisplaySizeForScreen(canvas, preset);
+                _fairyPos = ClampFairyCenter(_fairyPos);
+                _fairyTargetPos = ClampFairyCenter(_fairyTargetPos);
                 UpdateStatus();
             };
             _trayConsole.OnSkinsRefreshRequested += () =>
@@ -275,7 +285,7 @@ namespace FeitianDesktop
 
             // Sync with actual visible viewport dimensions so high-DPI 13~16" laptops NEVER overshoot screen bounds!
             Vector2 canvasSize = GetEffectiveCanvasSize();
-            _fairy2D?.SetDisplaySizeForScreen(canvasSize);
+            _fairy2D?.SetDisplaySizeForScreen(canvasSize, _cfg?.FairySizePreset ?? "medium");
 
             var floorInfo = _desktop.GetSafeUnobstructedFloor(_fullMonitorRect, _monitorRect, _dpiScale);
             _safeMaxFloorY = Mathf.Min(floorInfo.safeMaxY, Mathf.Max(120f, canvasSize.Y - Mathf.Max(60f, 44f * _dpiScale + 20f)));
@@ -331,6 +341,16 @@ namespace FeitianDesktop
                     {
                         _lastWarningHint = "检测到桌面已勾选“自动排列图标”！请桌面右键 → 查看 → 取消勾选“自动排列图标”，图标才能掉落";
                         _trayConsole?.SetDesktopWarning(_lastWarningHint);
+                    }
+                    else if (!_cfg.VisualOnlyMode && scanned.Count == 0 && !string.IsNullOrEmpty(_desktop.LastDesktopError))
+                    {
+                        _lastWarningHint = _desktop.LastDesktopError;
+                        _trayConsole?.SetDesktopWarning(_lastWarningHint);
+                    }
+                    else if (scanned.Count > 0)
+                    {
+                        _lastWarningHint = "";
+                        _trayConsole?.SetDesktopWarning("");
                     }
                     UpdateStatus();
                 }).CallDeferred();
@@ -794,7 +814,7 @@ namespace FeitianDesktop
         {
             if (_fairy2D == null) return;
             Vector2 canvasSize = GetEffectiveCanvasSize();
-            _fairy2D.SetDisplaySizeForScreen(canvasSize);
+            _fairy2D.SetDisplaySizeForScreen(canvasSize, _cfg?.FairySizePreset ?? "medium");
             var floorInfo = _desktop.GetSafeUnobstructedFloor(_fullMonitorRect, _monitorRect, _dpiScale);
             _safeMaxFloorY = Mathf.Min(floorInfo.safeMaxY, Mathf.Max(120f, canvasSize.Y - Mathf.Max(60f, 44f * _dpiScale + 20f)));
             _hasBottomTaskbar = floorInfo.hasBottomTaskbar;
