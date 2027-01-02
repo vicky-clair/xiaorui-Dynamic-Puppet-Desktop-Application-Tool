@@ -13,11 +13,22 @@ namespace FeitianDesktop
         PickupReach
     }
 
+    public struct SantaCargoVisual
+    {
+        public ImageTexture Texture;
+        public Vector2 Pos;
+        public Vector2 TrailStart;
+        public float Scale;
+        public float Rotation;
+        public float Alpha;
+        public bool IsFlying;
+    }
+
     /// <summary>
-    /// 电影级写实 2.5D 敦煌飞天角色渲染器：
-    /// - 支持 4 套透明高清姿态平滑淡入淡出（待机 / 甩飘带 / 哎呀不小心打掉了 / 伸手捡起）；
-    /// - 启动时仅同步解码 pose_idle.png，其余 3 套姿态后台并行解码；
-    /// - 实时绘制 3 条半透明丝绸长飘带（预分配几何数组，零每帧堆分配）与金色星尘流光粒子。
+    /// 电影级写实 2.5D 敦煌飞天 / 嫦娥玉兔 / 圣诞驯鹿礼车角色渲染器：
+    /// - 支持透明高清姿态平滑淡入淡出、独立玉兔跳跃精灵、圣诞礼车货物图标与消失/显瑞光环特效；
+    /// - 启动时仅同步解码 pose_idle.png，其余姿态后台并行解码；
+    /// - 实时绘制半透明丝绸长飘带（预分配几何数组，零每帧堆分配）与星尘/雪花粒子。
     /// </summary>
     public partial class PhotorealFairy2D : Node2D
     {
@@ -28,6 +39,23 @@ namespace FeitianDesktop
             public float Life;
             public float MaxLife;
             public float Size;
+            public Color Tint;
+            public bool IsSnowflake;
+        }
+
+        private struct VanishIconFx
+        {
+            public ImageTexture Texture;
+            public Vector2 Center;
+            public float Age;
+            public float Duration;
+        }
+
+        private struct AuspiciousRingFx
+        {
+            public Vector2 Center;
+            public float Age;
+            public float Duration;
         }
 
         private ImageTexture _texIdle;
@@ -37,9 +65,14 @@ namespace FeitianDesktop
         private ImageTexture _texRabbit;
         private int _skinLoadGeneration;
         private bool _isJadeRabbitSkin;
+        private bool _isSantaSleighSkin;
+        private bool _sleighSpriteVisible = true;
+        private float _santaGiftGlow;
+        private float _snowSpawnTimer;
 
         public Image IdleSourceImage { get; private set; }
         public bool IsJadeRabbitSkin => _isJadeRabbitSkin;
+        public bool IsSantaSleighSkin => _isSantaSleighSkin;
 
         private Sprite2D _spriteA;
         private Sprite2D _spriteB;
@@ -49,6 +82,11 @@ namespace FeitianDesktop
         private float _rabbitSparkleTimer;
         private FairyPoseKind _currentPose = FairyPoseKind.Idle;
         private float _crossfade = 1f;
+
+        private readonly List<VanishIconFx> _vanishEffects = new();
+        private readonly List<AuspiciousRingFx> _auspiciousEffects = new();
+        private readonly List<SantaCargoVisual> _santaCargoVisuals = new();
+        private Vector2 _lastKnownScreenSize = new(1920f, 1080f);
 
         private Vector2 _pos = new(1180f, 440f);
         private float _facingSign = 1f; // +1 = facing left (native art orientation), -1 = flipped facing right
@@ -82,9 +120,10 @@ namespace FeitianDesktop
 
         public Vector2 ScreenPosition => _pos;
         public float DisplaySize => _displaySize;
-        public float SafeHalfWidth => _displaySize * 0.54f + 16f;
-        public float SafeHalfHeight => _displaySize * 0.54f + 18f;
+        public float SafeHalfWidth => _displaySize * (_isSantaSleighSkin ? 0.48f : 0.54f) + 16f;
+        public float SafeHalfHeight => _displaySize * (_isSantaSleighSkin ? 0.38f : 0.54f) + 18f;
         public bool IsLoaded => _texIdle != null;
+        public bool HasActiveMagicVfx => _vanishEffects.Count > 0 || _auspiciousEffects.Count > 0 || _santaCargoVisuals.Count > 0;
 
         public override void _Ready()
         {
@@ -111,6 +150,12 @@ namespace FeitianDesktop
             int gen = ++_skinLoadGeneration;
             string folder = skin.FolderPath;
             _isJadeRabbitSkin = skin.IsJadeRabbitMode;
+            _isSantaSleighSkin = skin.IsSantaSleighMode;
+            _sleighSpriteVisible = !_isSantaSleighSkin;
+            _santaGiftGlow = 0f;
+            _vanishEffects.Clear();
+            _auspiciousEffects.Clear();
+            _santaCargoVisuals.Clear();
 
             // Load ONLY pose_idle.png synchronously so the fairy appears almost instantly (~50ms)!
             var idleImg = LoadPngImage(Path.Combine(folder, "pose_idle.png"));
@@ -137,8 +182,10 @@ namespace FeitianDesktop
             _currentPose = FairyPoseKind.Idle;
             _spriteA.Texture = _texIdle;
             _spriteA.Modulate = Colors.White;
+            _spriteA.Visible = _sleighSpriteVisible;
             _spriteB.Texture = null;
             _spriteB.Modulate = new Color(1, 1, 1, 0);
+            _spriteB.Visible = _sleighSpriteVisible;
             _crossfade = 1f;
             UpdateSpriteScale();
 
@@ -215,8 +262,13 @@ namespace FeitianDesktop
 
         public void SetDisplaySizeForScreen(Vector2 screenSize, string sizePreset = null)
         {
+            _lastKnownScreenSize = screenSize;
             if (!string.IsNullOrEmpty(sizePreset)) _sizePreset = sizePreset;
-            _displaySize = ComputeDisplaySizeForScreen(screenSize, _sizePreset);
+            float baseSz = ComputeDisplaySizeForScreen(screenSize, _sizePreset);
+            // Santa + decorated reindeer + gift sleigh is a wide cinematic horizontal scene — scale up slightly!
+            _displaySize = _isSantaSleighSkin
+                ? Mathf.Clamp(baseSz * 1.42f, 260f, Mathf.Min(screenSize.X * 0.56f, 680f))
+                : baseSz;
             UpdateSpriteScale();
         }
 
@@ -313,6 +365,106 @@ namespace FeitianDesktop
             _tetherTargetPos = iconPos;
         }
 
+        public void SetSleighSpriteVisible(bool visible)
+        {
+            _sleighSpriteVisible = visible;
+            if (_spriteA != null) _spriteA.Visible = visible;
+            if (_spriteB != null) _spriteB.Visible = visible;
+        }
+
+        public void SetSantaGiftGlow(float intensity01) => _santaGiftGlow = Mathf.Clamp(intensity01, 0f, 1f);
+
+        public void SetSantaCargoVisuals(IReadOnlyList<SantaCargoVisual> items)
+        {
+            _santaCargoVisuals.Clear();
+            if (items == null) return;
+            for (int i = 0; i < items.Count; i++)
+                _santaCargoVisuals.Add(items[i]);
+        }
+
+        public void ClearSantaCargoVisuals() => _santaCargoVisuals.Clear();
+
+        public Vector2 GetSantaGiftBoxScreenPos()
+        {
+            // Measured on 1024x1024 santa_reindeer pose_idle/pose_whip (left-facing): gift opening at UV (0.845, 0.375)
+            Vector2 rel = new(0.345f * _displaySize * _facingSign, -0.125f * _displaySize);
+            return _spriteA.Position + rel;
+        }
+
+        public Vector2 GetSantaWaveHandScreenPos()
+        {
+            // Measured on 1024x1024 santa_reindeer pose_whip (left-facing): raised waving hand at UV (0.555, 0.310)
+            Vector2 rel = new(0.055f * _displaySize * _facingSign, -0.190f * _displaySize);
+            return _spriteA.Position + rel;
+        }
+
+        /// <summary>
+        /// Triggers the magical frost-and-starlight vanish vortex right where a desktop shortcut suddenly disappears.
+        /// </summary>
+        public void SpawnIconVanishEffect(ImageTexture iconTex, Vector2 slotCenter)
+        {
+            _vanishEffects.Add(new VanishIconFx
+            {
+                Texture = iconTex,
+                Center = slotCenter,
+                Age = 0f,
+                Duration = 0.72f
+            });
+            if (!_particlesEnabled) return;
+            Color frostCol = new(0.56f, 0.90f, 1.0f, 1f);
+            Color goldCol = new(1.0f, 0.91f, 0.56f, 1f);
+            for (int i = 0; i < 16; i++)
+            {
+                float ang = (float)GD.RandRange(0.0, Math.PI * 2.0);
+                float spd = (float)GD.RandRange(55.0, 210.0);
+                bool snow = (i % 3 == 0);
+                _sparkles.Add(new Sparkle
+                {
+                    Pos = slotCenter + new Vector2((float)GD.RandRange(-14, 14), (float)GD.RandRange(-14, 14)),
+                    Vel = new Vector2(Mathf.Cos(ang) * spd, Mathf.Sin(ang) * spd - 35f),
+                    Life = 0f,
+                    MaxLife = (float)GD.RandRange(0.55, 1.05),
+                    Size = (float)GD.RandRange(2.4, 5.6),
+                    Tint = (i % 2 == 0) ? frostCol : goldCol,
+                    IsSnowflake = snow
+                });
+            }
+        }
+
+        /// <summary>
+        /// Triggers the festive auspicious ("显瑞") golden halo, multi-ring shockwave & 8-ray starlight flare
+        /// right when a shortcut returns from Santa's open gift box!
+        /// </summary>
+        public void SpawnIconAuspiciousEffect(Vector2 slotCenter)
+        {
+            _auspiciousEffects.Add(new AuspiciousRingFx
+            {
+                Center = slotCenter,
+                Age = 0f,
+                Duration = 1.15f
+            });
+            if (!_particlesEnabled) return;
+            Color goldCol = new(1.0f, 0.88f, 0.42f, 1f);
+            Color rubyCol = new(1.0f, 0.45f, 0.50f, 1f);
+            Color whiteCol = new(1.0f, 0.99f, 0.92f, 1f);
+            for (int i = 0; i < 24; i++)
+            {
+                float ang = (float)GD.RandRange(0.0, Math.PI * 2.0);
+                float spd = (float)GD.RandRange(45.0, 230.0);
+                Color tint = (i % 4 == 0) ? rubyCol : ((i % 3 == 0) ? whiteCol : goldCol);
+                _sparkles.Add(new Sparkle
+                {
+                    Pos = slotCenter + new Vector2((float)GD.RandRange(-12, 12), (float)GD.RandRange(-12, 12)),
+                    Vel = new Vector2(Mathf.Cos(ang) * spd, Mathf.Sin(ang) * spd - 55f),
+                    Life = 0f,
+                    MaxLife = (float)GD.RandRange(0.65, 1.25),
+                    Size = (float)GD.RandRange(2.6, 6.2),
+                    Tint = tint,
+                    IsSnowflake = (i % 4 == 1)
+                });
+            }
+        }
+
         public void SpawnImpactBurst(Vector2 impactPos)
         {
             if (!_particlesEnabled) return;
@@ -326,7 +478,9 @@ namespace FeitianDesktop
                     Vel = new Vector2(Mathf.Cos(ang) * spd, Mathf.Sin(ang) * spd - 30f),
                     Life = 0f,
                     MaxLife = (float)GD.RandRange(0.45, 0.95),
-                    Size = (float)GD.RandRange(2.5, 6.0)
+                    Size = (float)GD.RandRange(2.5, 6.0),
+                    Tint = _particleGlowCol,
+                    IsSnowflake = _isSantaSleighSkin && (i % 3 == 0)
                 });
             }
         }
@@ -440,28 +594,73 @@ namespace FeitianDesktop
 
         private void UpdateSparkles(float dt)
         {
+            // Advance vanish & auspicious ring effects
+            for (int i = _vanishEffects.Count - 1; i >= 0; i--)
+            {
+                var fx = _vanishEffects[i];
+                fx.Age += dt;
+                if (fx.Age >= fx.Duration) _vanishEffects.RemoveAt(i);
+                else _vanishEffects[i] = fx;
+            }
+            for (int i = _auspiciousEffects.Count - 1; i >= 0; i--)
+            {
+                var fx = _auspiciousEffects[i];
+                fx.Age += dt;
+                if (fx.Age >= fx.Duration) _auspiciousEffects.RemoveAt(i);
+                else _auspiciousEffects[i] = fx;
+            }
+
             if (_particlesEnabled)
             {
-                _sparkleSpawnTimer += dt;
-                float interval = _whipActive ? 0.025f : 0.09f;
-                if (_sparkleSpawnTimer >= interval)
+                if (_sleighSpriteVisible)
                 {
-                    _sparkleSpawnTimer = 0f;
-                    Vector2 origin = _whipActive
-                        ? _spriteA.Position.Lerp(_whipTargetScreenPos, Mathf.Clamp(_whipExtension, 0.1f, 1f))
-                        : _spriteA.Position + new Vector2((float)GD.RandRange(-90, 90), (float)GD.RandRange(-80, 80));
-                    _sparkles.Add(new Sparkle
+                    _sparkleSpawnTimer += dt;
+                    float interval = _whipActive ? 0.025f : (_isSantaSleighSkin ? 0.045f : 0.09f);
+                    if (_sparkleSpawnTimer >= interval && _sparkles.Count < 220)
                     {
-                        Pos = origin + new Vector2((float)GD.RandRange(-18, 18), (float)GD.RandRange(-18, 18)),
-                        Vel = new Vector2((float)GD.RandRange(-28, 28), (float)GD.RandRange(-45, -8)),
-                        Life = 0f,
-                        MaxLife = (float)GD.RandRange(0.55, 1.15),
-                        Size = (float)GD.RandRange(2.0, 4.8)
-                    });
+                        _sparkleSpawnTimer = 0f;
+                        Vector2 origin = _whipActive
+                            ? _spriteA.Position.Lerp(_whipTargetScreenPos, Mathf.Clamp(_whipExtension, 0.1f, 1f))
+                            : (_isSantaSleighSkin
+                                ? _spriteA.Position + new Vector2((float)GD.RandRange(-_displaySize * 0.35f, _displaySize * 0.38f), (float)GD.RandRange(-_displaySize * 0.18f, _displaySize * 0.22f))
+                                : _spriteA.Position + new Vector2((float)GD.RandRange(-90, 90), (float)GD.RandRange(-80, 80)));
+                        _sparkles.Add(new Sparkle
+                        {
+                            Pos = origin + new Vector2((float)GD.RandRange(-18, 18), (float)GD.RandRange(-18, 18)),
+                            Vel = _isSantaSleighSkin
+                                ? new Vector2((float)GD.RandRange(-36, 36), (float)GD.RandRange(14, 52))
+                                : new Vector2((float)GD.RandRange(-28, 28), (float)GD.RandRange(-45, -8)),
+                            Life = 0f,
+                            MaxLife = (float)GD.RandRange(0.55, 1.25),
+                            Size = (float)GD.RandRange(2.0, 4.8),
+                            Tint = _particleGlowCol,
+                            IsSnowflake = _isSantaSleighSkin && (GD.Randi() % 3 == 0)
+                        });
+                    }
+                }
+
+                // Gentle ambient winter snowflakes across the desktop in Santa Sleigh mode
+                if (_isSantaSleighSkin && _sparkles.Count < 220)
+                {
+                    _snowSpawnTimer += dt;
+                    if (_snowSpawnTimer >= 0.22f)
+                    {
+                        _snowSpawnTimer = 0f;
+                        _sparkles.Add(new Sparkle
+                        {
+                            Pos = new Vector2((float)GD.RandRange(20, Math.Max(400, _lastKnownScreenSize.X - 20)), -12f),
+                            Vel = new Vector2((float)GD.RandRange(-28, 28), (float)GD.RandRange(48, 95)),
+                            Life = 0f,
+                            MaxLife = (float)GD.RandRange(3.0, 5.5),
+                            Size = (float)GD.RandRange(2.4, 5.2),
+                            Tint = new Color(0.92f, 0.97f, 1.0f, 0.92f),
+                            IsSnowflake = true
+                        });
+                    }
                 }
 
                 // Soft moonlit sparkle trail behind the leaping Jade Rabbit
-                if (_rabbitVisible)
+                if (_rabbitVisible && _sparkles.Count < 220)
                 {
                     _rabbitSparkleTimer += dt;
                     if (_rabbitSparkleTimer >= 0.035f)
@@ -473,7 +672,9 @@ namespace FeitianDesktop
                             Vel = new Vector2((float)GD.RandRange(-24, 24), (float)GD.RandRange(-36, 12)),
                             Life = 0f,
                             MaxLife = (float)GD.RandRange(0.35, 0.72),
-                            Size = (float)GD.RandRange(2.0, 4.2)
+                            Size = (float)GD.RandRange(2.0, 4.2),
+                            Tint = _particleGlowCol,
+                            IsSnowflake = false
                         });
                     }
                 }
@@ -485,7 +686,10 @@ namespace FeitianDesktop
                 sp.Life += dt;
                 if (sp.Life >= sp.MaxLife) { _sparkles.RemoveAt(i); continue; }
                 sp.Pos += sp.Vel * dt;
-                sp.Vel *= Mathf.Pow(0.4f, dt);
+                if (!sp.IsSnowflake)
+                    sp.Vel *= Mathf.Pow(0.4f, dt);
+                else
+                    sp.Pos.X += Mathf.Sin(_hoverPhase * 2.1f + i) * 18f * dt;
                 _sparkles[i] = sp;
             }
         }
@@ -494,8 +698,8 @@ namespace FeitianDesktop
         {
             if (!Visible || _texIdle == null) return;
 
-            // Draw the 3 iconic long translucent Dunhuang silk ribbons shooting across the desktop (skip for Jade Rabbit leap skin!)
-            if (!_isJadeRabbitSkin && _whipExtension > 0.02f)
+            // Draw the 3 iconic long translucent Dunhuang silk ribbons shooting across the desktop (skip for Jade Rabbit & Santa Sleigh skins!)
+            if (!_isJadeRabbitSkin && !_isSantaSleighSkin && _whipExtension > 0.02f)
             {
                 Vector2 center = _spriteA.Position;
                 Vector2 anchorTop = center + new Vector2(-0.18f * _displaySize * _facingSign, -0.05f * _displaySize);
@@ -523,15 +727,135 @@ namespace FeitianDesktop
                 }
             }
 
-            // Draw soft stardust sparkles
+            // Santa Sleigh: golden radiance fanning out of the open Christmas gift box!
+            if (_isSantaSleighSkin && _sleighSpriteVisible && _santaGiftGlow > 0.02f)
+            {
+                Vector2 boxPos = GetSantaGiftBoxScreenPos();
+                float g = _santaGiftGlow;
+                DrawCircle(boxPos, 72f * g, new Color(1.0f, 0.88f, 0.42f, 0.16f * g));
+                DrawCircle(boxPos, 40f * g, new Color(1.0f, 0.95f, 0.68f, 0.30f * g));
+                for (int ray = 0; ray < 7; ray++)
+                {
+                    float ang = -Mathf.Pi * 0.88f + ray * (Mathf.Pi * 0.76f / 6f) + Mathf.Sin(_hoverPhase * 3.0f + ray) * 0.06f;
+                    float len = (88f + (ray % 2) * 34f) * g;
+                    Vector2 dir = new(Mathf.Cos(ang), Mathf.Sin(ang));
+                    DrawLine(boxPos, boxPos + dir * len, new Color(1.0f, 0.92f, 0.52f, 0.44f * g), 3.6f, true);
+                    DrawLine(boxPos, boxPos + dir * (len * 0.72f), new Color(1.0f, 0.99f, 0.88f, 0.62f * g), 1.6f, true);
+                }
+            }
+
+            // Santa Sleigh: stolen desktop shortcut icons visibly nestled in the sleigh gift box or flying back with golden comet ribbons!
+            if (_santaCargoVisuals.Count > 0)
+            {
+                for (int i = 0; i < _santaCargoVisuals.Count; i++)
+                {
+                    var item = _santaCargoVisuals[i];
+                    if (item.Alpha <= 0.01f) continue;
+
+                    if (item.IsFlying)
+                    {
+                        Vector2 tailPt = item.Pos.Lerp(item.TrailStart, 0.24f);
+                        DrawLine(tailPt, item.Pos, new Color(1.0f, 0.88f, 0.40f, 0.45f * item.Alpha), 7.0f, true);
+                        DrawLine(item.Pos.Lerp(item.TrailStart, 0.12f), item.Pos, new Color(1.0f, 0.98f, 0.84f, 0.78f * item.Alpha), 2.8f, true);
+                    }
+
+                    // Warm golden gift halo behind each cargo shortcut
+                    float haloR = (item.IsFlying ? 32f : 22f) * item.Scale;
+                    DrawCircle(item.Pos, haloR, new Color(1.0f, 0.89f, 0.46f, (item.IsFlying ? 0.34f : 0.22f) * item.Alpha));
+
+                    if (item.Texture != null)
+                    {
+                        float iconSz = 44f * item.Scale;
+                        var dstRect = new Rect2(item.Pos - new Vector2(iconSz * 0.5f, iconSz * 0.5f), new Vector2(iconSz, iconSz));
+                        DrawTextureRect(item.Texture, dstRect, false, new Color(1f, 1f, 1f, item.Alpha));
+                    }
+                }
+            }
+
+            // Magical Vanish Vortex VFX (when desktop shortcuts suddenly vanish!)
+            for (int i = 0; i < _vanishEffects.Count; i++)
+            {
+                var fx = _vanishEffects[i];
+                float t = Mathf.Clamp(fx.Age / fx.Duration, 0f, 1f);
+                float invT = 1f - t;
+
+                // Expanding frost-cyan & starlight-gold magic rings
+                DrawArc(fx.Center, 16f + t * 58f, 0f, Mathf.Tau, 28, new Color(0.50f, 0.88f, 1.0f, invT * 0.85f), 2.8f, true);
+                DrawArc(fx.Center, 10f + t * 38f, 0f, Mathf.Tau, 24, new Color(1.0f, 0.90f, 0.52f, invT * 0.90f), 2.0f, true);
+
+                // Shrinking & lifting icon dissolving into magic vortex
+                if (fx.Texture != null && t < 0.78f)
+                {
+                    float st = t / 0.78f;
+                    float scale = st < 0.22f ? (1f + st * 0.8f) : Mathf.Max(0.01f, (1f - (st - 0.22f) / 0.78f) * 1.18f);
+                    float sz = 48f * scale;
+                    Vector2 liftPos = fx.Center + new Vector2(0f, -18f * st);
+                    DrawTextureRect(fx.Texture, new Rect2(liftPos - new Vector2(sz * 0.5f, sz * 0.5f), new Vector2(sz, sz)),
+                        false, new Color(0.85f, 0.96f, 1.0f, 1f - st * 0.92f));
+                }
+
+                // Bright central magic twinkle flash as icon disappears
+                float flashEnv = Mathf.Sin(t * Mathf.Pi);
+                DrawStarGlint(fx.Center, 34f * flashEnv, t * 2.4f, new Color(0.75f, 0.96f, 1.0f, flashEnv * 0.95f));
+            }
+
+            // Auspicious ("显瑞") Reappearance VFX (multi-ring golden shockwave + 8-ray holiday starlight!)
+            for (int i = 0; i < _auspiciousEffects.Count; i++)
+            {
+                var fx = _auspiciousEffects[i];
+                float t = Mathf.Clamp(fx.Age / fx.Duration, 0f, 1f);
+                float invT = 1f - t;
+                float pulse = Mathf.Sin(t * Mathf.Pi);
+
+                // Warm golden auspicious aura behind/around restored icon
+                DrawCircle(fx.Center, 28f + pulse * 26f, new Color(1.0f, 0.91f, 0.48f, pulse * 0.34f));
+                // 3 layered expanding festive rings (Gold, Ruby, Starlight White)
+                DrawArc(fx.Center, 14f + t * 76f, 0f, Mathf.Tau, 32, new Color(1.0f, 0.85f, 0.32f, invT * 0.92f), 3.2f, true);
+                DrawArc(fx.Center, 10f + t * 56f, 0f, Mathf.Tau, 28, new Color(0.98f, 0.34f, 0.40f, invT * 0.78f), 2.2f, true);
+                DrawArc(fx.Center, 8f + t * 40f, 0f, Mathf.Tau, 24, new Color(1.0f, 0.99f, 0.90f, invT * 0.95f), 1.8f, true);
+
+                // Rotating 8-point auspicious starlight flare
+                DrawStarGlint(fx.Center, 54f * pulse, t * 1.4f, new Color(1.0f, 0.94f, 0.62f, pulse * 0.95f));
+                DrawStarGlint(fx.Center, 36f * pulse, -t * 1.4f + Mathf.Pi * 0.25f, new Color(1.0f, 1.0f, 0.95f, pulse * 0.88f));
+            }
+
+            // Draw soft stardust sparkles & crisp winter snowflakes
             foreach (var sp in _sparkles)
             {
                 float alpha = Mathf.Sin((sp.Life / sp.MaxLife) * Mathf.Pi);
-                var glowCol = new Color(_particleGlowCol.R, _particleGlowCol.G, _particleGlowCol.B, alpha * 0.42f);
-                var coreCol = new Color(1.0f, 0.97f, 0.86f, alpha * 0.92f);
-                DrawCircle(sp.Pos, sp.Size * 2.0f, glowCol);
-                DrawCircle(sp.Pos, sp.Size * 0.85f, coreCol);
+                Color baseTint = sp.Tint.A > 0.01f ? sp.Tint : _particleGlowCol;
+                if (sp.IsSnowflake)
+                {
+                    var snowCol = new Color(0.94f, 0.98f, 1.0f, alpha * 0.90f);
+                    float r = sp.Size * 1.45f;
+                    for (int k = 0; k < 3; k++)
+                    {
+                        float a = k * (Mathf.Pi / 3f) + sp.Life * 0.8f;
+                        Vector2 d = new(Mathf.Cos(a) * r, Mathf.Sin(a) * r);
+                        DrawLine(sp.Pos - d, sp.Pos + d, snowCol, 1.3f, true);
+                    }
+                    DrawCircle(sp.Pos, sp.Size * 0.45f, snowCol);
+                }
+                else
+                {
+                    var glowCol = new Color(baseTint.R, baseTint.G, baseTint.B, alpha * 0.42f);
+                    var coreCol = new Color(1.0f, 0.97f, 0.86f, alpha * 0.92f);
+                    DrawCircle(sp.Pos, sp.Size * 2.0f, glowCol);
+                    DrawCircle(sp.Pos, sp.Size * 0.85f, coreCol);
+                }
             }
+        }
+
+        private void DrawStarGlint(Vector2 center, float radius, float rotRad, Color col)
+        {
+            if (radius <= 2f || col.A <= 0.02f) return;
+            for (int k = 0; k < 4; k++)
+            {
+                float a = rotRad + k * (Mathf.Pi * 0.5f);
+                Vector2 dir = new(Mathf.Cos(a), Mathf.Sin(a));
+                DrawLine(center - dir * radius, center + dir * radius, col, 2.2f, true);
+            }
+            DrawCircle(center, radius * 0.16f, new Color(1f, 1f, 1f, col.A));
         }
 
         private void DrawSilkRibbon(Vector2 start, Vector2 fullEnd, float ext01, Color bodyCol, Color edgeGoldCol, float maxHalfWidth, float phaseOffset)

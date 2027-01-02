@@ -23,6 +23,9 @@ namespace FeitianDesktop
 
         public bool IsJadeRabbitMode =>
             string.Equals(BehaviorMode, "jade_rabbit", StringComparison.OrdinalIgnoreCase);
+
+        public bool IsSantaSleighMode =>
+            string.Equals(BehaviorMode, "santa_sleigh", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>

@@ -1,0 +1,9 @@
+{
+  "Id": "santa_reindeer",
+  "DisplayName": "圣诞奇缘·驯鹿礼车",
+  "BehaviorMode": "santa_sleigh",
+  "ParticleHex": "#FFE79A",
+  "RibbonTopHex": "#D9383A",
+  "RibbonMidHex": "#FFD466",
+  "RibbonBotHex": "#B8E4FF"
+}

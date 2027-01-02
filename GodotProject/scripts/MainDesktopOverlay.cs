@@ -15,7 +15,12 @@ namespace FeitianDesktop
         PickupFlyToIcon,
         PickupGrabPause,
         PickupCarryToSlot,
-        PickupPlacePause
+        PickupPlacePause,
+        SantaVanish,
+        SantaArrive,
+        SantaWaveOpen,
+        SantaDeliver,
+        SantaDepart
     }
 
     /// <summary>
@@ -88,7 +93,38 @@ namespace FeitianDesktop
         private float _rabbitEscapeDirX = -1f;
         private float _rabbitReturnTimer = -1f;
         private Vector2 _rabbitReturnStartPos;
+        private sealed class SantaCargoItem
+        {
+            public RealDesktopIcon Icon;
+            public Vector2 OriginalCenter;
+            public Vector2 LaunchStart;
+            public float LaunchDelay;
+            public float FlightAge;
+            public float FlightDuration;
+            public bool Delivered;
+        }
+
+        // Santa Claus & Reindeer Gift Sleigh choreography state
+        private readonly List<RealDesktopIcon> _santaVanishQueue = new();
+        private readonly List<SantaCargoItem> _santaCargoItems = new();
+        private readonly List<SantaCargoVisual> _santaCargoVisualBuffer = new();
+        private float _santaVanishStaggerTimer;
+        private float _santaPostVanishPause;
+        private bool _santaWaveBurstFired;
+        private bool _santaEnterFromRight = true;
+        private bool _santaFirstCyclePending = true;
+        private Vector2 _santaStartPos;
+        private Vector2 _santaStopPos;
+        private Vector2 _santaExitPos;
         private bool IsJadeRabbitMode => _fairy2D != null && _fairy2D.IsJadeRabbitSkin;
+        private bool IsSantaSleighMode => _fairy2D != null && _fairy2D.IsSantaSleighSkin;
+
+        public static int ComputeSantaVanishCount(int configuredThreshold, int availableIcons)
+        {
+            if (availableIcons <= 0) return 0;
+            int desired = Math.Max(8, configuredThreshold);
+            return Math.Min(desired, availableIcons);
+        }
 
         public override void _Ready()
         {
@@ -217,6 +253,7 @@ namespace FeitianDesktop
             _trayConsole.OnActionRequested += HandleAction;
             _trayConsole.OnMonitorSelected += idx =>
             {
+                RestoreSantaCargoImmediately();
                 _desktop.RestoreAllRealIcons(_monitorRect.Position);
                 ClearFallenBodies();
                 ResetToIdle();
@@ -231,11 +268,15 @@ namespace FeitianDesktop
             };
             _trayConsole.OnSkinSelected += skinId =>
             {
+                RestoreSantaCargoImmediately();
+                _desktop.RestoreAllRealIcons(_monitorRect.Position);
+                ClearFallenBodies();
                 _cfg.ActiveSkinId = skinId;
                 _cfg.Save();
                 _rabbitReturnTimer = -1f;
                 _fairy2D?.SetRabbitHidden();
                 ApplyActiveSkin(skinId);
+                _santaFirstCyclePending = true;
                 ResetToIdle();
                 _trayConsole.SetPreloadedAvatarSource(_fairy2D.IdleSourceImage, _cfg.ActiveSkinId);
                 UpdateStatus();
@@ -352,11 +393,14 @@ namespace FeitianDesktop
                 {
                     if (gen != _iconScanGeneration || !IsInstanceValid(this)) return;
                     _iconScanInFlight = false;
-                    // Preserve IsKnockedDown for any icons currently fallen on screen
+                    // Preserve IsKnockedDown for any icons currently fallen on screen or riding in Santa's gift sleigh
                     var fallenLabels = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                     foreach (var fb in _fallenBodies)
                         if (IsInstanceValid(fb) && !string.IsNullOrEmpty(fb.SourceIcon?.Label))
                             fallenLabels.Add(fb.SourceIcon.Label);
+                    foreach (var sc in _santaCargoItems)
+                        if (sc?.Icon != null && !sc.Delivered && !string.IsNullOrEmpty(sc.Icon.Label))
+                            fallenLabels.Add(sc.Icon.Label);
                     foreach (var item in scanned)
                         if (!string.IsNullOrEmpty(item.Label) && fallenLabels.Contains(item.Label))
                             item.IsKnockedDown = true;
@@ -536,6 +580,10 @@ namespace FeitianDesktop
                     _trayConsole.RecreateSystemTray();
                     if (!_cfg.VisualOnlyMode)
                     {
+                        _santaVanishQueue.Clear();
+                        _santaCargoItems.Clear();
+                        _santaCargoVisualBuffer.Clear();
+                        _fairy2D?.ClearSantaCargoVisuals();
                         ClearFallenBodies();
                         ResetToIdle();
                         _desktop.ResetMovedIconsAndRecoverOnExplorerRestart();
@@ -547,6 +595,7 @@ namespace FeitianDesktop
                 if (topologyChanged)
                 {
                     AppLogger.Info($"Display topology/DPI changed: {_fullMonitorRect} -> {curFull}, usable={curUsable}, dpiScale={curDpiScale:F2}");
+                    RestoreSantaCargoImmediately();
                     _desktop.RestoreAllRealIcons(_monitorRect.Position);
                     ClearFallenBodies();
                     ResetToIdle();
@@ -557,6 +606,10 @@ namespace FeitianDesktop
                 else if (!taskbarRestarted && !_cfg.VisualOnlyMode && _hasRealDesktopIcons && !_iconScanInFlight && !_desktop.IsListViewAlive())
                 {
                     AppLogger.Warn("Windows Explorer SysListView32 invalidated (explorer.exe restarted); re-binding.");
+                    _santaVanishQueue.Clear();
+                    _santaCargoItems.Clear();
+                    _santaCargoVisualBuffer.Clear();
+                    _fairy2D?.ClearSantaCargoVisuals();
                     ClearFallenBodies();
                     ResetToIdle();
                     _desktop.ResetMovedIconsAndRecoverOnExplorerRestart();
@@ -586,7 +639,7 @@ namespace FeitianDesktop
                 return;
             }
 
-            Engine.MaxFps = (_fallenBodies.Count > 0 || _phase != ChoreoPhase.IdleHover) ? 60 : 30;
+            Engine.MaxFps = (_fallenBodies.Count > 0 || _phase != ChoreoPhase.IdleHover || (_fairy2D != null && _fairy2D.HasActiveMagicVfx)) ? 60 : 30;
 
             if (!_isPaused)
                 StepChoreography(dt);
@@ -607,6 +660,24 @@ namespace FeitianDesktop
                     _fairy2D.SetWhipRibbonState(false, Vector2.Zero, 0f);
                     _fairy2D.SetPickupTether(false, Vector2.Zero);
                     _fairyExtraTilt = 0f;
+
+                    if (IsSantaSleighMode)
+                    {
+                        _fairy2D.SetSleighSpriteVisible(false);
+                        _fairy2D.SetSantaGiftGlow(0f);
+                        _fairy2D.ClearSantaCargoVisuals();
+                        if (_cfg.AutoPatrolEnabled)
+                        {
+                            _patrolTimer += dt;
+                            float waitSec = _santaFirstCyclePending ? 1.2f : 4.6f;
+                            if (_patrolTimer >= waitSec)
+                            {
+                                _patrolTimer = 0f;
+                                StartSantaMagicCycle();
+                            }
+                        }
+                        break;
+                    }
 
                     // Keep fairy gracefully in the open right-side area, well clear of desktop icons on the left!
                     Vector2 idleCanvas = GetEffectiveCanvasSize();
@@ -1059,6 +1130,259 @@ namespace FeitianDesktop
                     }
                     break;
                 }
+
+                // === SANTA CLAUS & REINDEER GIFT SLEIGH CHOREOGRAPHY ===
+                case ChoreoPhase.SantaVanish:
+                {
+                    _fairy2D.SetSleighSpriteVisible(false);
+                    _fairy2D.SetSantaGiftGlow(0f);
+                    _fairy2D.ClearSantaCargoVisuals();
+
+                    if (_santaVanishQueue.Count > 0)
+                    {
+                        _santaVanishStaggerTimer -= dt;
+                        if (_santaVanishStaggerTimer <= 0f)
+                        {
+                            _santaVanishStaggerTimer = 0.11f;
+                            var icon = _santaVanishQueue[0];
+                            _santaVanishQueue.RemoveAt(0);
+                            if (icon != null && !icon.IsKnockedDown)
+                            {
+                                if (_desktop.HideRealIconAndVerifyEmpty(icon, _monitorRect))
+                                {
+                                    _lastWarningHint = "";
+                                    _trayConsole.SetDesktopWarning("");
+                                    icon.IsKnockedDown = true;
+                                    _desktop.EnsureIconTexture(icon);
+                                    Vector2 origCenter = icon.OriginalPos + new Vector2(24f, 24f);
+                                    _santaCargoItems.Add(new SantaCargoItem
+                                    {
+                                        Icon = icon,
+                                        OriginalCenter = origCenter,
+                                        Delivered = false
+                                    });
+                                    _fairy2D.SpawnIconVanishEffect(icon.IconTexture, origCenter);
+                                    UpdateStatus();
+                                }
+                                else
+                                {
+                                    _lastWarningHint = string.IsNullOrEmpty(_desktop.LastDesktopError)
+                                        ? "桌面图标无法移出原位：请桌面右键 → 查看 → 取消勾选“自动排列图标”"
+                                        : _desktop.LastDesktopError;
+                                    _trayConsole.SetDesktopWarning(_lastWarningHint);
+                                    _santaVanishQueue.Clear();
+                                    UpdateStatus();
+                                }
+                            }
+                        }
+                    }
+                    else
+                    {
+                        _santaPostVanishPause += dt;
+                        if (_santaPostVanishPause >= 0.75f)
+                        {
+                            if (_santaCargoItems.Count == 0 && !_cfg.VisualOnlyMode)
+                            {
+                                ResetToIdle();
+                                break;
+                            }
+                            Vector2 canvas = GetEffectiveCanvasSize();
+                            float marginX = Mathf.Max(260f, _fairy2D.SafeHalfWidth + 60f);
+                            float rideY = Mathf.Clamp(canvas.Y * 0.42f, _fairy2D.SafeHalfHeight + 24f, MathF.Max(_fairy2D.SafeHalfHeight + 30f, _safeMaxFloorY - _fairy2D.SafeHalfHeight));
+                            _santaStartPos = _santaEnterFromRight
+                                ? new Vector2(canvas.X + marginX, rideY - 50f)
+                                : new Vector2(-marginX, rideY - 50f);
+                            _santaStopPos = ClampFairyCenter(new Vector2(canvas.X * (_santaEnterFromRight ? 0.62f : 0.38f), rideY));
+                            _santaExitPos = _santaEnterFromRight
+                                ? new Vector2(-marginX, rideY - 120f)
+                                : new Vector2(canvas.X + marginX, rideY - 120f);
+                            _fairyPos = _santaStartPos;
+                            _fairyFaceRight = !_santaEnterFromRight;
+                            _fairy2D.SetPose(FairyPoseKind.Idle);
+                            _fairy2D.SetSleighSpriteVisible(true);
+                            _phase = ChoreoPhase.SantaArrive;
+                            _phaseTimer = 0f;
+                            UpdateStatus();
+                        }
+                    }
+                    break;
+                }
+
+                case ChoreoPhase.SantaArrive:
+                {
+                    const float arriveDur = 2.10f;
+                    float t = Mathf.Clamp(_phaseTimer / arriveDur, 0f, 1f);
+                    float ease = 1f - Mathf.Pow(1f - t, 3.0f);
+                    float waveY = Mathf.Sin(t * Mathf.Pi * 2.0f) * 26f * (1f - t * 0.7f);
+                    _fairyPos = _santaStartPos.Lerp(_santaStopPos, ease) + new Vector2(0f, waveY);
+                    _fairyFaceRight = !_santaEnterFromRight;
+                    _fairyExtraTilt = Mathf.Cos(t * Mathf.Pi * 2.0f) * 0.05f * (1f - t);
+                    _fairy2D.SetPose(FairyPoseKind.Idle);
+                    _fairy2D.SetSleighSpriteVisible(true);
+                    _fairy2D.SetSantaGiftGlow(0.18f * ease);
+                    SyncSantaCargoInSleigh(openExcited: 0f);
+
+                    if (t >= 1f)
+                    {
+                        _phase = ChoreoPhase.SantaWaveOpen;
+                        _phaseTimer = 0f;
+                        _santaWaveBurstFired = false;
+                        UpdateStatus();
+                    }
+                    break;
+                }
+
+                case ChoreoPhase.SantaWaveOpen:
+                {
+                    const float waveDur = 1.25f;
+                    float t = Mathf.Clamp(_phaseTimer / waveDur, 0f, 1f);
+                    _fairyPos = _fairyPos.Lerp(_santaStopPos + new Vector2(0f, -8f * Mathf.Sin(t * Mathf.Pi)), Mathf.Clamp(dt * 4.5f, 0f, 1f));
+                    _fairyExtraTilt = -0.025f * Mathf.Sin(t * Mathf.Pi);
+                    _fairy2D.SetPose(FairyPoseKind.WhipStrike); // Santa waving high + gift box popped wide open!
+                    _fairy2D.SetSleighSpriteVisible(true);
+                    _fairy2D.SetSantaGiftGlow(Mathf.Clamp(t * 1.4f, 0.25f, 1.0f));
+                    SyncSantaCargoInSleigh(openExcited: t);
+
+                    if (!_santaWaveBurstFired && t >= 0.24f)
+                    {
+                        _santaWaveBurstFired = true;
+                        _fairy2D.SpawnImpactBurst(_fairy2D.GetSantaWaveHandScreenPos());
+                        _fairy2D.SpawnImpactBurst(_fairy2D.GetSantaGiftBoxScreenPos());
+                    }
+
+                    if (t >= 1f)
+                    {
+                        Vector2 boxPos = _fairy2D.GetSantaGiftBoxScreenPos();
+                        for (int i = 0; i < _santaCargoItems.Count; i++)
+                        {
+                            var item = _santaCargoItems[i];
+                            item.LaunchStart = boxPos;
+                            item.LaunchDelay = i * 0.14f;
+                            item.FlightAge = 0f;
+                            item.FlightDuration = Mathf.Clamp(0.62f + boxPos.DistanceTo(item.OriginalCenter) / 2800f, 0.65f, 0.96f);
+                            item.Delivered = false;
+                        }
+                        _phase = ChoreoPhase.SantaDeliver;
+                        _phaseTimer = 0f;
+                        UpdateStatus();
+                    }
+                    break;
+                }
+
+                case ChoreoPhase.SantaDeliver:
+                {
+                    _fairy2D.SetPose(FairyPoseKind.WhipStrike);
+                    _fairy2D.SetSleighSpriteVisible(true);
+                    _fairyPos = _fairyPos.Lerp(_santaStopPos, Mathf.Clamp(dt * 3.5f, 0f, 1f));
+                    _fairyExtraTilt = Mathf.Sin(_phaseTimer * 3.0f) * 0.025f;
+
+                    Vector2 boxPos = _fairy2D.GetSantaGiftBoxScreenPos();
+                    int remaining = 0;
+                    _santaCargoVisualBuffer.Clear();
+
+                    for (int i = 0; i < _santaCargoItems.Count; i++)
+                    {
+                        var item = _santaCargoItems[i];
+                        if (item.Delivered) continue;
+                        remaining++;
+
+                        if (_phaseTimer < item.LaunchDelay)
+                        {
+                            // Still waiting in the glowing open gift box!
+                            Vector2 slotOff = ComputeCargoClusterOffset(i, _santaCargoItems.Count, openExcited: 1f);
+                            _santaCargoVisualBuffer.Add(new SantaCargoVisual
+                            {
+                                Texture = item.Icon.IconTexture,
+                                Pos = boxPos + slotOff,
+                                TrailStart = boxPos,
+                                Scale = 0.68f,
+                                Rotation = 0f,
+                                Alpha = 1f,
+                                IsFlying = false
+                            });
+                            continue;
+                        }
+
+                        if (item.FlightAge <= 0.0001f)
+                            item.LaunchStart = boxPos;
+
+                        item.FlightAge += dt;
+                        float ft = Mathf.Clamp(item.FlightAge / item.FlightDuration, 0f, 1f);
+                        float ease = ft < 0.5f ? 2f * ft * ft : 1f - Mathf.Pow(-2f * ft + 2f, 2f) * 0.5f;
+                        float arcH = Mathf.Clamp(item.LaunchStart.DistanceTo(item.OriginalCenter) * 0.25f, 95f, 240f);
+                        Vector2 curPos = PhotorealFairy2D.ComputeParabolicLeap(item.LaunchStart, item.OriginalCenter, ease, arcH);
+                        float sc = 0.68f + Mathf.Sin(ft * Mathf.Pi) * 0.48f + ft * 0.32f;
+
+                        if (ft >= 1f)
+                        {
+                            item.Delivered = true;
+                            item.Icon.IsKnockedDown = false;
+                            _desktop.RestoreRealIcon(item.Icon, _monitorRect.Position);
+                            _fairy2D.SpawnIconAuspiciousEffect(item.OriginalCenter);
+                            remaining--;
+                            UpdateStatus();
+                        }
+                        else
+                        {
+                            _santaCargoVisualBuffer.Add(new SantaCargoVisual
+                            {
+                                Texture = item.Icon.IconTexture,
+                                Pos = curPos,
+                                TrailStart = item.LaunchStart,
+                                Scale = sc,
+                                Rotation = 0f,
+                                Alpha = 1f,
+                                IsFlying = true
+                            });
+                        }
+                    }
+
+                    _fairy2D.SetSantaCargoVisuals(_santaCargoVisualBuffer);
+                    _fairy2D.SetSantaGiftGlow(remaining > 0 ? 0.95f : Mathf.Max(0f, 0.95f - (_phaseTimer * 0.4f)));
+
+                    if (remaining == 0)
+                    {
+                        _santaPostVanishPause += dt;
+                        if (_santaPostVanishPause >= 0.85f)
+                        {
+                            _santaCargoItems.Clear();
+                            _fairy2D.ClearSantaCargoVisuals();
+                            _fairy2D.SetSantaGiftGlow(0f);
+                            _fairy2D.SetPose(FairyPoseKind.Idle);
+                            _santaStartPos = _fairyPos;
+                            _phase = ChoreoPhase.SantaDepart;
+                            _phaseTimer = 0f;
+                            UpdateStatus();
+                        }
+                    }
+                    else
+                    {
+                        _santaPostVanishPause = 0f;
+                    }
+                    break;
+                }
+
+                case ChoreoPhase.SantaDepart:
+                {
+                    const float departDur = 1.95f;
+                    float t = Mathf.Clamp(_phaseTimer / departDur, 0f, 1f);
+                    float ease = t * t * (2.2f - 1.2f * t);
+                    float liftY = -Mathf.Sin(t * Mathf.Pi * 0.85f) * 65f;
+                    _fairyPos = _santaStartPos.Lerp(_santaExitPos, ease) + new Vector2(0f, liftY);
+                    _fairyFaceRight = !_santaEnterFromRight;
+                    _fairyExtraTilt = (_fairyFaceRight ? -0.06f : 0.06f) * t;
+                    _fairy2D.SetPose(FairyPoseKind.Idle);
+                    _fairy2D.SetSleighSpriteVisible(true);
+
+                    if (t >= 1f)
+                    {
+                        _santaEnterFromRight = !_santaEnterFromRight;
+                        _santaFirstCyclePending = false;
+                        _fairy2D.SetSleighSpriteVisible(false);
+                        ResetToIdle();
+                    }
+                    break;
+                }
             }
 
             _fairyVel = dt > 0.0001f ? (_fairyPos - prevPos) / dt : Vector2.Zero;
@@ -1368,15 +1692,140 @@ namespace FeitianDesktop
             _fairy2D.SetParticlesEnabled(_cfg.EnableParticles);
         }
 
+        private static Vector2 ComputeCargoClusterOffset(int idx, int total, float openExcited)
+        {
+            int count = Math.Max(1, total);
+            float spread = (count <= 1) ? 0f : ((idx / (float)(count - 1)) - 0.5f) * 2f; // -1 .. +1
+            int row = idx % 2;
+            float ox = spread * 38f;
+            float oy = -14f - row * 18f - openExcited * (14f + (idx % 3) * 6f);
+            return new Vector2(ox, oy);
+        }
+
+        private void SyncSantaCargoInSleigh(float openExcited)
+        {
+            _santaCargoVisualBuffer.Clear();
+            if (_santaCargoItems.Count == 0 || _fairy2D == null)
+            {
+                _fairy2D?.ClearSantaCargoVisuals();
+                return;
+            }
+            Vector2 boxPos = _fairy2D.GetSantaGiftBoxScreenPos();
+            for (int i = 0; i < _santaCargoItems.Count; i++)
+            {
+                var item = _santaCargoItems[i];
+                if (item.Delivered) continue;
+                Vector2 off = ComputeCargoClusterOffset(i, _santaCargoItems.Count, openExcited);
+                float bob = Mathf.Sin(_phaseTimer * 4.5f + i * 0.9f) * 3.5f;
+                _santaCargoVisualBuffer.Add(new SantaCargoVisual
+                {
+                    Texture = item.Icon.IconTexture,
+                    Pos = boxPos + off + new Vector2(0f, bob),
+                    TrailStart = boxPos,
+                    Scale = 0.62f + openExcited * 0.12f,
+                    Rotation = 0f,
+                    Alpha = 1f,
+                    IsFlying = false
+                });
+            }
+            _fairy2D.SetSantaCargoVisuals(_santaCargoVisualBuffer);
+        }
+
+        private void RestoreSantaCargoImmediately(bool withAuspiciousVfx = false)
+        {
+            _santaVanishQueue.Clear();
+            foreach (var item in _santaCargoItems)
+            {
+                if (item?.Icon != null && !item.Delivered)
+                {
+                    item.Delivered = true;
+                    item.Icon.IsKnockedDown = false;
+                    _desktop.RestoreRealIcon(item.Icon, _monitorRect.Position);
+                    if (withAuspiciousVfx)
+                        _fairy2D?.SpawnIconAuspiciousEffect(item.OriginalCenter);
+                }
+            }
+            _santaCargoItems.Clear();
+            _santaCargoVisualBuffer.Clear();
+            _fairy2D?.ClearSantaCargoVisuals();
+            _fairy2D?.SetSantaGiftGlow(0f);
+        }
+
+        private void StartSantaMagicCycle()
+        {
+            _santaFirstCyclePending = false;
+            _santaVanishQueue.Clear();
+            _santaCargoItems.Clear();
+            _santaPostVanishPause = 0f;
+            _santaVanishStaggerTimer = 0f;
+
+            if (_cfg.VisualOnlyMode)
+            {
+                // Visual-only mode still plays the festive Santa sleigh fly-by without touching desktop icons!
+                _phase = ChoreoPhase.SantaVanish;
+                _phaseTimer = 0f;
+                _santaPostVanishPause = 0.70f;
+                UpdateStatus();
+                return;
+            }
+
+            var standing = new List<RealDesktopIcon>();
+            for (int i = 0; i < _realIcons.Count; i++)
+                if (!_realIcons[i].IsKnockedDown) standing.Add(_realIcons[i]);
+
+            if (standing.Count == 0)
+            {
+                if (_realIcons.Count == 0 && !_iconScanInFlight)
+                    StartAsyncDesktopIconsScan();
+                return;
+            }
+
+            int wantCount = ComputeSantaVanishCount(_cfg.AutoRestoreThreshold, standing.Count);
+            bool needRescan = false;
+            for (int i = standing.Count - 1; i >= 0 && _santaVanishQueue.Count < wantCount; i--)
+            {
+                int pickIdx = (int)(GD.Randi() % standing.Count);
+                var cand = standing[pickIdx];
+                standing.RemoveAt(pickIdx);
+                if (_desktop.RefreshSingleIconLivePosition(cand, _monitorRect))
+                    _santaVanishQueue.Add(cand);
+                else
+                    needRescan = true;
+            }
+
+            if (needRescan && !_iconScanInFlight)
+                StartAsyncDesktopIconsScan();
+            if (_santaVanishQueue.Count == 0) return;
+
+            _phase = ChoreoPhase.SantaVanish;
+            _phaseTimer = 0f;
+            UpdateStatus();
+        }
+
         private void TriggerSweepNow()
         {
-            WakeUpImmediately(10.0f);
+            WakeUpImmediately(14.0f);
+            if (IsSantaSleighMode)
+            {
+                if (_phase == ChoreoPhase.IdleHover)
+                    StartSantaMagicCycle();
+                return;
+            }
             StartRandomRibbonWhip();
         }
 
         private void TriggerRestoreSequence()
         {
             WakeUpImmediately(18.0f);
+            if (_santaCargoItems.Count > 0 || _santaVanishQueue.Count > 0)
+            {
+                _lastWarningHint = "";
+                _trayConsole.SetDesktopWarning("");
+                RestoreSantaCargoImmediately(withAuspiciousVfx: true);
+                _fairy2D?.SetSleighSpriteVisible(false);
+                ResetToIdle();
+                return;
+            }
             if (_fallenBodies.Count > 0)
             {
                 _lastWarningHint = "";
@@ -1419,6 +1868,7 @@ namespace FeitianDesktop
                         _iconScanGeneration++;
                         _iconScanInFlight = false;
                         _hasRealDesktopIcons = false;
+                        RestoreSantaCargoImmediately();
                         _desktop.RestoreAllRealIcons(_monitorRect.Position);
                         ClearFallenBodies();
                         ResetToIdle();
@@ -1516,6 +1966,19 @@ namespace FeitianDesktop
 
         private string PhaseDisplayName()
         {
+            if (IsSantaSleighMode)
+            {
+                return _phase switch
+                {
+                    ChoreoPhase.IdleHover => "冬日飞雪·静候奇缘",
+                    ChoreoPhase.SantaVanish => $"神秘星光·图标消失 ({_santaCargoItems.Count})",
+                    ChoreoPhase.SantaArrive => "圣诞老人驾驯鹿礼车登场！",
+                    ChoreoPhase.SantaWaveOpen => "圣诞老人一挥手·礼盒打开！",
+                    ChoreoPhase.SantaDeliver => "快捷键飞回原位·祥光显瑞！",
+                    ChoreoPhase.SantaDepart => "圣诞老人驾驯鹿礼车驶离~",
+                    _ => "运行中"
+                };
+            }
             if (IsJadeRabbitMode)
             {
                 return _phase switch
@@ -1546,17 +2009,21 @@ namespace FeitianDesktop
         private void UpdateStatus()
         {
             string state = _isHidden ? "已隐藏" : (_isOccludedSleeping ? "遮挡休眠(12fps)" : (_isPaused ? "已暂停" : PhaseDisplayName()));
-            int limit = AppConfig.ComputeEffectiveBatchLimit(_cfg.AutoRestoreThreshold, _realIcons.Count);
+            int activeMissing = IsSantaSleighMode ? _santaCargoItems.Count(x => !x.Delivered) : _fallenBodies.Count;
+            int limit = IsSantaSleighMode
+                ? ComputeSantaVanishCount(_cfg.AutoRestoreThreshold, _realIcons.Count > 0 ? _realIcons.Count : 8)
+                : AppConfig.ComputeEffectiveBatchLimit(_cfg.AutoRestoreThreshold, _realIcons.Count);
             string restoreHint = _autoRestoreCountdown >= 0f ? " (即将亲手捡回)" : "";
             string extra = string.IsNullOrEmpty(_lastWarningHint) ? "" : $"\n提示: {_lastWarningHint}";
-            _trayConsole.SetStatus($"状态: {state} | 显示器: {_monitorRect.Size.X}x{_monitorRect.Size.Y} | 图标: {_realIcons.Count} | 掉落: {_fallenBodies.Count}/{limit}{restoreHint}{extra}");
-            bool isWhipping = _phase == ChoreoPhase.WhipPositioning || _phase == ChoreoPhase.WhipExtend || _phase == ChoreoPhase.WhipRetract;
-            bool isPickingUp = _phase == ChoreoPhase.PickupFlyToIcon || _phase == ChoreoPhase.PickupGrabPause || _phase == ChoreoPhase.PickupCarryToSlot || _phase == ChoreoPhase.PickupPlacePause;
-            _trayConsole.SyncFairyState(_isPaused, _isHidden, _isOccludedSleeping, _fallenBodies.Count, limit, PhaseDisplayName(), isWhipping, isPickingUp);
+            _trayConsole.SetStatus($"状态: {state} | 显示器: {_monitorRect.Size.X}x{_monitorRect.Size.Y} | 图标: {_realIcons.Count} | 掉落: {activeMissing}/{limit}{restoreHint}{extra}");
+            bool isWhipping = _phase == ChoreoPhase.WhipPositioning || _phase == ChoreoPhase.WhipExtend || _phase == ChoreoPhase.WhipRetract || _phase == ChoreoPhase.SantaVanish || _phase == ChoreoPhase.SantaArrive;
+            bool isPickingUp = _phase == ChoreoPhase.PickupFlyToIcon || _phase == ChoreoPhase.PickupGrabPause || _phase == ChoreoPhase.PickupCarryToSlot || _phase == ChoreoPhase.PickupPlacePause || _phase == ChoreoPhase.SantaWaveOpen || _phase == ChoreoPhase.SantaDeliver;
+            _trayConsole.SyncFairyState(_isPaused, _isHidden, _isOccludedSleeping, activeMissing, limit, PhaseDisplayName(), isWhipping, isPickingUp);
         }
 
         private void SafeQuit()
         {
+            RestoreSantaCargoImmediately();
             _desktop.RestoreAllRealIcons(_monitorRect.Position);
             _desktop.ReleaseSingleInstanceMutex();
             GetTree().Quit();
@@ -1566,6 +2033,7 @@ namespace FeitianDesktop
         {
             if (what == NotificationWMCloseRequest || what == NotificationPredelete)
             {
+                RestoreSantaCargoImmediately();
                 _desktop.RestoreAllRealIcons(_monitorRect.Position);
                 _desktop.ReleaseSingleInstanceMutex();
             }
@@ -1573,6 +2041,7 @@ namespace FeitianDesktop
 
         public override void _ExitTree()
         {
+            RestoreSantaCargoImmediately();
             _desktop.RestoreAllRealIcons(_monitorRect.Position);
             _desktop.ReleaseSingleInstanceMutex();
         }

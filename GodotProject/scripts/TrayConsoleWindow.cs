@@ -584,9 +584,20 @@ namespace FeitianDesktop
                 if (src != null)
                 {
                     int sw = src.GetWidth(), sh = src.GetHeight();
-                    int cropSize = Math.Min(sw, sh) * 44 / 100;
-                    int cx = Math.Max(0, (sw - cropSize) / 2);
-                    int cy = Math.Max(0, sh * 7 / 100);
+                    int cropSize, cx, cy;
+                    if (activeId == "santa_reindeer")
+                    {
+                        // Center circular avatar cleanly on Santa's smiling face!
+                        cropSize = Math.Min(sw, sh) * 34 / 100;
+                        cx = Math.Clamp(sw * 54 / 100, 0, Math.Max(0, sw - cropSize));
+                        cy = Math.Clamp(sh * 22 / 100, 0, Math.Max(0, sh - cropSize));
+                    }
+                    else
+                    {
+                        cropSize = Math.Min(sw, sh) * 44 / 100;
+                        cx = Math.Max(0, (sw - cropSize) / 2);
+                        cy = Math.Max(0, sh * 7 / 100);
+                    }
                     cropSize = Math.Min(cropSize, Math.Min(sw - cx, sh - cy));
                     var crop = src.GetRegion(new Rect2I(cx, cy, cropSize, cropSize));
                     crop.Resize(64, 64, Image.Interpolation.Bilinear);

@@ -259,5 +259,18 @@ namespace FeitianDesktopFairy.Tests
             Assert.Equal(1, AppConfig.ComputeEffectiveBatchLimit(0, 5));
             Assert.Equal(8, AppConfig.ComputeEffectiveBatchLimit(8, 0));
         }
+
+        [Fact]
+        public void SantaSleigh_ModeAndVanishCount_EnsuresAtLeastEightOrAllAvailable()
+        {
+            var santaSkin = new SkinDefinition { Id = "santa_reindeer", BehaviorMode = "santa_sleigh" };
+            Assert.True(santaSkin.IsSantaSleighMode);
+            Assert.False(santaSkin.IsJadeRabbitMode);
+
+            Assert.Equal(8, MainDesktopOverlay.ComputeSantaVanishCount(3, 20));
+            Assert.Equal(8, MainDesktopOverlay.ComputeSantaVanishCount(8, 12));
+            Assert.Equal(5, MainDesktopOverlay.ComputeSantaVanishCount(8, 5));
+            Assert.Equal(0, MainDesktopOverlay.ComputeSantaVanishCount(8, 0));
+        }
     }
 }
