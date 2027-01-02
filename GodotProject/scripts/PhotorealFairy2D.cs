@@ -34,12 +34,19 @@ namespace FeitianDesktop
         private ImageTexture _texWhip;
         private ImageTexture _texOops;
         private ImageTexture _texPickup;
+        private ImageTexture _texRabbit;
         private int _skinLoadGeneration;
+        private bool _isJadeRabbitSkin;
 
         public Image IdleSourceImage { get; private set; }
+        public bool IsJadeRabbitSkin => _isJadeRabbitSkin;
 
         private Sprite2D _spriteA;
         private Sprite2D _spriteB;
+        private Sprite2D _rabbitSprite;
+        private bool _rabbitVisible;
+        private Vector2 _rabbitScreenPos;
+        private float _rabbitSparkleTimer;
         private FairyPoseKind _currentPose = FairyPoseKind.Idle;
         private float _crossfade = 1f;
 
@@ -83,8 +90,17 @@ namespace FeitianDesktop
         {
             _spriteA = new Sprite2D { Centered = true, TextureFilter = TextureFilterEnum.LinearWithMipmaps };
             _spriteB = new Sprite2D { Centered = true, TextureFilter = TextureFilterEnum.LinearWithMipmaps, Modulate = new Color(1, 1, 1, 0) };
+            _rabbitSprite = new Sprite2D
+            {
+                Name = "JadeRabbitSprite",
+                Centered = true,
+                TextureFilter = TextureFilterEnum.LinearWithMipmaps,
+                Visible = false,
+                ZIndex = 4
+            };
             AddChild(_spriteA);
             AddChild(_spriteB);
+            AddChild(_rabbitSprite);
         }
 
         public bool LoadSkin(SkinDefinition skin)
@@ -94,6 +110,7 @@ namespace FeitianDesktop
 
             int gen = ++_skinLoadGeneration;
             string folder = skin.FolderPath;
+            _isJadeRabbitSkin = skin.IsJadeRabbitMode;
 
             // Load ONLY pose_idle.png synchronously so the fairy appears almost instantly (~50ms)!
             var idleImg = LoadPngImage(Path.Combine(folder, "pose_idle.png"));
@@ -104,6 +121,13 @@ namespace FeitianDesktop
             _texWhip = _texIdle;
             _texOops = _texIdle;
             _texPickup = _texIdle;
+            _texRabbit = null;
+            _rabbitVisible = false;
+            if (_rabbitSprite != null)
+            {
+                _rabbitSprite.Visible = false;
+                _rabbitSprite.Texture = null;
+            }
 
             if (!string.IsNullOrWhiteSpace(skin.RibbonTopHex) && Color.HtmlIsValid(skin.RibbonTopHex)) { var c = new Color(skin.RibbonTopHex); c.A = 0.80f; _ribbonTopCol = c; }
             if (!string.IsNullOrWhiteSpace(skin.RibbonMidHex) && Color.HtmlIsValid(skin.RibbonMidHex)) { var c = new Color(skin.RibbonMidHex); c.A = 0.78f; _ribbonMidCol = c; }
@@ -118,16 +142,17 @@ namespace FeitianDesktop
             _crossfade = 1f;
             UpdateSpriteScale();
 
-            // Decode the other 3 large 1024x1024 poses in parallel on background threads (0ms startup block!)
+            // Decode the other 3 large 1024x1024 poses (and optional pet_rabbit.png) in parallel on background threads!
             System.Threading.Tasks.Task.Run(() =>
             {
-                Image imgWhip = null, imgOops = null, imgPickup = null;
+                Image imgWhip = null, imgOops = null, imgPickup = null, imgRabbit = null;
                 try
                 {
                     System.Threading.Tasks.Parallel.Invoke(
                         () => imgWhip = LoadPngImage(Path.Combine(folder, "pose_whip.png")),
                         () => imgOops = LoadPngImage(Path.Combine(folder, "pose_oops.png")),
-                        () => imgPickup = LoadPngImage(Path.Combine(folder, "pose_pickup.png"))
+                        () => imgPickup = LoadPngImage(Path.Combine(folder, "pose_pickup.png")),
+                        () => imgRabbit = LoadPngImage(Path.Combine(folder, "pet_rabbit.png"))
                     );
                 }
                 catch { }
@@ -137,6 +162,11 @@ namespace FeitianDesktop
                     if (imgWhip != null) _texWhip = ImageTexture.CreateFromImage(imgWhip);
                     if (imgOops != null) _texOops = ImageTexture.CreateFromImage(imgOops);
                     if (imgPickup != null) _texPickup = ImageTexture.CreateFromImage(imgPickup);
+                    if (imgRabbit != null)
+                    {
+                        _texRabbit = ImageTexture.CreateFromImage(imgRabbit);
+                        if (_rabbitSprite != null) _rabbitSprite.Texture = _texRabbit;
+                    }
                     // Refresh live sprite if a non-idle pose was requested before async decode completed
                     if (_currentPose != FairyPoseKind.Idle && _spriteA != null)
                     {
@@ -302,20 +332,77 @@ namespace FeitianDesktop
         }
 
         /// <summary>
+        /// Updates the standalone leaping Jade Rabbit sprite for the Chang'e skin choreography.
+        /// </summary>
+        public void SetRabbitSpriteState(bool visible, Vector2 screenPos, bool faceRight, float rotRad = 0f, float stretchX = 1f, float stretchY = 1f, float alpha = 1f)
+        {
+            _rabbitVisible = visible && _texRabbit != null;
+            _rabbitScreenPos = screenPos;
+            if (_rabbitSprite == null) return;
+            if (!_rabbitVisible)
+            {
+                _rabbitSprite.Visible = false;
+                return;
+            }
+            if (_rabbitSprite.Texture != _texRabbit)
+                _rabbitSprite.Texture = _texRabbit;
+
+            float maxDim = Mathf.Max(_texRabbit.GetWidth(), _texRabbit.GetHeight());
+            float targetPx = Mathf.Clamp(_displaySize * 0.255f, 52f, 128f);
+            float baseScale = maxDim > 0f ? targetPx / maxDim : 0.2f;
+            float sign = faceRight ? -1f : 1f; // pet_rabbit.png natively faces left
+
+            _rabbitSprite.Visible = true;
+            _rabbitSprite.Position = screenPos;
+            _rabbitSprite.Rotation = rotRad;
+            _rabbitSprite.Scale = new Vector2(baseScale * sign * stretchX, baseScale * stretchY);
+            _rabbitSprite.Modulate = new Color(1f, 1f, 1f, Mathf.Clamp(alpha, 0f, 1f));
+        }
+
+        public void SetRabbitHidden()
+        {
+            _rabbitVisible = false;
+            if (_rabbitSprite != null) _rabbitSprite.Visible = false;
+        }
+
+        /// <summary>
+        /// Computes a smooth parabolic leap point from start to end with peak elevation arcHeight.
+        /// </summary>
+        public static Vector2 ComputeParabolicLeap(Vector2 start, Vector2 end, float t01, float arcHeight)
+        {
+            float t = Mathf.Clamp(t01, 0f, 1f);
+            Vector2 linear = start.Lerp(end, t);
+            float lift = Mathf.Sin(t * Mathf.Pi) * arcHeight;
+            return new Vector2(linear.X, linear.Y - lift);
+        }
+
+        /// <summary>
+        /// Screen-space position of Chang'e's arms where the Jade Rabbit leaps out from and hops back into.
+        /// </summary>
+        public Vector2 GetEmbraceChestScreenPos()
+        {
+            Vector2 rel = new(-0.045f * _displaySize * _facingSign, -0.105f * _displaySize);
+            return _spriteA.Position + rel;
+        }
+
+        /// <summary>
         /// Returns the exact screen-space position of the fairy's outstretched open palm in pose_pickup.png
         /// so she physically grabs and carries each fallen icon right in her hand (Screenshot 2!).
         /// </summary>
         public Vector2 GetOutstretchedHandScreenPos()
         {
-            // In pose_pickup.png (1024x1024), open palm is at normalized UV (0.18, 0.245) when facing left
-            Vector2 rel = new(-0.315f * _displaySize * _facingSign, -0.255f * _displaySize);
+            Vector2 rel = _isJadeRabbitSkin
+                ? new Vector2(-0.265f * _displaySize * _facingSign, -0.220f * _displaySize)
+                : new Vector2(-0.315f * _displaySize * _facingSign, -0.255f * _displaySize);
             return _spriteA.Position + rel;
         }
 
         public Vector2 GetHandOffsetFromBodyCenter(bool faceRight)
         {
             float sign = faceRight ? -1f : 1f;
-            return new Vector2(-0.315f * _displaySize * sign, -0.255f * _displaySize);
+            return _isJadeRabbitSkin
+                ? new Vector2(-0.265f * _displaySize * sign, -0.220f * _displaySize)
+                : new Vector2(-0.315f * _displaySize * sign, -0.255f * _displaySize);
         }
 
         private void UpdateSparkles(float dt)
@@ -339,6 +426,24 @@ namespace FeitianDesktop
                         Size = (float)GD.RandRange(2.0, 4.8)
                     });
                 }
+
+                // Soft moonlit sparkle trail behind the leaping Jade Rabbit
+                if (_rabbitVisible)
+                {
+                    _rabbitSparkleTimer += dt;
+                    if (_rabbitSparkleTimer >= 0.035f)
+                    {
+                        _rabbitSparkleTimer = 0f;
+                        _sparkles.Add(new Sparkle
+                        {
+                            Pos = _rabbitScreenPos + new Vector2((float)GD.RandRange(-14, 14), (float)GD.RandRange(-10, 14)),
+                            Vel = new Vector2((float)GD.RandRange(-24, 24), (float)GD.RandRange(-36, 12)),
+                            Life = 0f,
+                            MaxLife = (float)GD.RandRange(0.35, 0.72),
+                            Size = (float)GD.RandRange(2.0, 4.2)
+                        });
+                    }
+                }
             }
 
             for (int i = _sparkles.Count - 1; i >= 0; i--)
@@ -356,8 +461,8 @@ namespace FeitianDesktop
         {
             if (!Visible || _texIdle == null) return;
 
-            // Draw the 3 iconic long translucent Dunhuang silk ribbons shooting across the desktop (Screenshot 1!)
-            if (_whipExtension > 0.02f)
+            // Draw the 3 iconic long translucent Dunhuang silk ribbons shooting across the desktop (skip for Jade Rabbit leap skin!)
+            if (!_isJadeRabbitSkin && _whipExtension > 0.02f)
             {
                 Vector2 center = _spriteA.Position;
                 Vector2 anchorTop = center + new Vector2(-0.18f * _displaySize * _facingSign, -0.05f * _displaySize);

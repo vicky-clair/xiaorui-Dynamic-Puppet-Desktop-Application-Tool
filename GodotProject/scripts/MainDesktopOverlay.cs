@@ -78,6 +78,14 @@ namespace FeitianDesktop
         private long _lastTaskbarHwnd;
         private uint _lastTaskbarPid;
 
+        // Chang'e & Jade Rabbit special choreography state
+        private Vector2 _rabbitStartPos;
+        private Vector2 _rabbitImpactPos;
+        private float _rabbitEscapeDirX = -1f;
+        private float _rabbitReturnTimer = -1f;
+        private Vector2 _rabbitReturnStartPos;
+        private bool IsJadeRabbitMode => _fairy2D != null && _fairy2D.IsJadeRabbitSkin;
+
         public override void _Ready()
         {
             ulong t0 = Time.GetTicksMsec();
@@ -221,7 +229,10 @@ namespace FeitianDesktop
             {
                 _cfg.ActiveSkinId = skinId;
                 _cfg.Save();
+                _rabbitReturnTimer = -1f;
+                _fairy2D?.SetRabbitHidden();
                 ApplyActiveSkin(skinId);
+                ResetToIdle();
                 _trayConsole.SetPreloadedAvatarSource(_fairy2D.IdleSourceImage, _cfg.ActiveSkinId);
                 UpdateStatus();
             };
@@ -257,6 +268,17 @@ namespace FeitianDesktop
             {
                 _music.SetPlaying(play);
                 _trayConsole.SyncMusicPlaying(_music.IsPlaying);
+            };
+            _trayConsole.OnMusicPauseToggled += () =>
+            {
+                if (!_music.HasStream)
+                {
+                    _trayConsole.ShowToast("🎵 当前未加载背景音乐");
+                    return;
+                }
+                bool nowPlaying = _music.TogglePause();
+                _trayConsole.SyncMusicPlaying(_music.IsPlaying);
+                _trayConsole.ShowToast(nowPlaying ? "▶ 已继续播放音乐" : "⏸ 已暂停背景音乐");
             };
             _trayConsole.OnMusicVolumeChanged += v => _music.SetVolumeLinear(v);
             _trayConsole.OnMusicLoopChanged += loop => _music.SetLoop(loop);
@@ -578,7 +600,6 @@ namespace FeitianDesktop
             {
                 case ChoreoPhase.IdleHover:
                 {
-                    _fairy2D.SetPose(FairyPoseKind.Idle);
                     _fairy2D.SetWhipRibbonState(false, Vector2.Zero, 0f);
                     _fairy2D.SetPickupTether(false, Vector2.Zero);
                     _fairyExtraTilt = 0f;
@@ -589,7 +610,40 @@ namespace FeitianDesktop
                     float swayX = Mathf.Min(75f, idleCanvas.X * 0.045f);
                     float swayY = Mathf.Min(32f, idleCanvas.Y * 0.032f);
                     _fairyTargetPos = ClampFairyCenter(home + new Vector2(Mathf.Sin(_phaseTimer * 0.50f) * swayX, Mathf.Cos(_phaseTimer * 0.65f) * swayY));
-                    _fairyPos = _fairyPos.Lerp(_fairyTargetPos, Mathf.Clamp(dt * 2.2f, 0f, 1f));
+                    _fairyPos = _fairyPos.Lerp(_fairyTargetPos, Mathf.Clamp(dt * 2.4f, 0f, 1f));
+
+                    // In Chang'e & Jade Rabbit mode, play a cute hop-back cameo right after restoring a shortcut so the rabbit lands smoothly back in her arms!
+                    if (IsJadeRabbitMode && _rabbitReturnTimer >= 0f)
+                    {
+                        const float returnDur = 0.85f;
+                        _rabbitReturnTimer += dt;
+                        float rt = Mathf.Clamp(_rabbitReturnTimer / returnDur, 0f, 1f);
+                        Vector2 chestPos = _fairy2D.GetEmbraceChestScreenPos();
+                        _fairyFaceRight = _rabbitReturnStartPos.X > _fairyPos.X;
+                        _fairy2D.SetPose(FairyPoseKind.WhipStrike); // welcoming open arms
+
+                        // 2 lively incoming hops from screen edge straight into Chang'e's embrace
+                        Vector2 linear = _rabbitReturnStartPos.Lerp(chestPos, rt);
+                        float hops = MathF.Abs(Mathf.Sin(rt * Mathf.Pi * 2.0f)) * 70f * (1f - rt * 0.3f);
+                        Vector2 rPos = new(linear.X, linear.Y - hops);
+                        bool rFaceRight = chestPos.X >= _rabbitReturnStartPos.X;
+                        float rAlpha = Mathf.Clamp(rt * 5.0f, 0f, 1f);
+                        _fairy2D.SetRabbitSpriteState(true, rPos, rFaceRight, rotRad: (rFaceRight ? -0.10f : 0.10f) * Mathf.Cos(rt * Mathf.Pi * 2.0f), stretchX: 1.06f, stretchY: 0.96f, alpha: rAlpha);
+
+                        if (rt >= 1f)
+                        {
+                            _rabbitReturnTimer = -1f;
+                            _fairy2D.SetRabbitHidden();
+                            _fairy2D.SetPose(FairyPoseKind.Idle);
+                            _fairy2D.SpawnImpactBurst(chestPos);
+                            _patrolTimer = 0f;
+                            UpdateStatus();
+                        }
+                        break;
+                    }
+
+                    _fairy2D.SetPose(FairyPoseKind.Idle);
+                    _fairy2D.SetRabbitHidden();
                     _fairyFaceRight = false;
 
                     if (_cfg.AutoPatrolEnabled)
@@ -597,12 +651,13 @@ namespace FeitianDesktop
                         int standingCount = 0;
                         for (int i = 0; i < _realIcons.Count; i++)
                             if (!_realIcons[i].IsKnockedDown) standingCount++;
-                        bool reachedBatchLimit = _fallenBodies.Count >= restoreLimit || (standingCount == 0 && _fallenBodies.Count > 0);
+                        int effectiveLimit = IsJadeRabbitMode ? 1 : restoreLimit;
+                        bool reachedBatchLimit = _fallenBodies.Count >= effectiveLimit || (standingCount == 0 && _fallenBodies.Count > 0);
                         if (reachedBatchLimit)
                         {
                             if (_autoRestoreCountdown < 0f)
                             {
-                                _autoRestoreCountdown = Mathf.Max(1.0f, _cfg.RestoreWaitSeconds);
+                                _autoRestoreCountdown = IsJadeRabbitMode ? 0.55f : Mathf.Max(1.0f, _cfg.RestoreWaitSeconds);
                                 UpdateStatus();
                             }
                             if (_draggedBody != null)
@@ -621,7 +676,8 @@ namespace FeitianDesktop
                         {
                             _autoRestoreCountdown = -1f;
                             _patrolTimer += dt;
-                            if (_patrolTimer >= 4.2f)
+                            float patrolInterval = IsJadeRabbitMode ? 3.4f : 4.2f;
+                            if (_patrolTimer >= patrolInterval)
                             {
                                 _patrolTimer = 0f;
                                 StartRandomRibbonWhip();
@@ -631,13 +687,15 @@ namespace FeitianDesktop
                     break;
                 }
 
-                // === SCREENSHOT 1: Hover across the screen & shoot 3 long silk ribbons to whip target icon ===
+                // === SCREENSHOT 1: Hover across the screen & shoot 3 long silk ribbons (or launch the Jade Rabbit!) ===
                 case ChoreoPhase.WhipPositioning:
                 {
                     if (_whipTargetIcon == null || _whipTargetIcon.IsKnockedDown) { ResetToIdle(); break; }
-                    _fairy2D.SetPose(FairyPoseKind.WhipStrike);
+                    // Chang'e keeps cradling the Jade Rabbit until the exact moment it leaps out!
+                    _fairy2D.SetPose(IsJadeRabbitMode ? FairyPoseKind.Idle : FairyPoseKind.WhipStrike);
                     _fairy2D.SetWhipRibbonState(false, Vector2.Zero, 0f);
                     _fairy2D.SetPickupTether(false, Vector2.Zero);
+                    _fairy2D.SetRabbitHidden();
                     _fairyExtraTilt = ComputeGentleAimTilt(_fairyTargetPos, _whipTargetIcon.OriginalPos + new Vector2(24f, 24f));
                     _fairyPos = _fairyPos.Lerp(_fairyTargetPos, Mathf.Clamp(dt * 5.2f, 0f, 1f));
 
@@ -646,6 +704,12 @@ namespace FeitianDesktop
                         _phase = ChoreoPhase.WhipExtend;
                         _phaseTimer = 0f;
                         _whipImpactFired = false;
+                        if (IsJadeRabbitMode)
+                        {
+                            _rabbitStartPos = _fairy2D.GetEmbraceChestScreenPos();
+                            _rabbitImpactPos = _whipTargetIcon.OriginalPos + new Vector2(24f, 24f);
+                            _rabbitEscapeDirX = _rabbitImpactPos.X >= _rabbitStartPos.X ? 1f : -1f;
+                        }
                         UpdateStatus();
                     }
                     break;
@@ -654,17 +718,52 @@ namespace FeitianDesktop
                 case ChoreoPhase.WhipExtend:
                 {
                     if (_whipTargetIcon == null) { ResetToIdle(); break; }
-                    const float extendDur = 0.42f;
-                    float t = Mathf.Clamp(_phaseTimer / extendDur, 0f, 1f);
-                    float ease = 1f - Mathf.Pow(1f - t, 2.5f);
                     Vector2 iconCenter = _whipTargetIcon.OriginalPos + new Vector2(24f, 24f);
+
+                    if (IsJadeRabbitMode)
+                    {
+                        const float leapDur = 0.56f;
+                        float t = Mathf.Clamp(_phaseTimer / leapDur, 0f, 1f);
+                        float arcH = Mathf.Clamp(Mathf.Abs(_rabbitImpactPos.X - _rabbitStartPos.X) * 0.24f, 75f, 165f);
+                        Vector2 rPos = PhotorealFairy2D.ComputeParabolicLeap(_rabbitStartPos, _rabbitImpactPos, t, arcH);
+                        Vector2 rNext = PhotorealFairy2D.ComputeParabolicLeap(_rabbitStartPos, _rabbitImpactPos, Mathf.Min(1f, t + 0.03f), arcH);
+                        Vector2 rVel = rNext - rPos;
+                        bool rFaceRight = _rabbitImpactPos.X >= _rabbitStartPos.X;
+                        float pitch = Mathf.Clamp(rVel.Y / Mathf.Max(8f, Mathf.Abs(rVel.X)) * 0.35f, -0.38f, 0.38f) * (rFaceRight ? 1f : -1f);
+
+                        _fairy2D.SetPose(FairyPoseKind.WhipStrike); // startled empty arms!
+                        _fairy2D.SetWhipRibbonState(false, Vector2.Zero, 0f);
+                        _fairy2D.SetRabbitSpriteState(true, rPos, rFaceRight, pitch, stretchX: 1.12f, stretchY: 0.92f, alpha: 1f);
+                        _fairyExtraTilt = ComputeGentleAimTilt(_fairyPos, rPos);
+                        _fairyPos = _fairyPos.Lerp(ClampFairyCenter(_fairyTargetPos + new Vector2(_fairyFaceRight ? -24f : 24f, -10f)), Mathf.Clamp(dt * 5.5f, 0f, 1f));
+
+                        if (!_whipImpactFired && t >= 0.88f)
+                        {
+                            _whipImpactFired = true;
+                            Vector2 bumpDir = (_rabbitImpactPos - _rabbitStartPos).Normalized();
+                            KnockDownIcon(_whipTargetIcon, bumpDir * 310f + new Vector2(0f, -195f));
+                            _fairy2D.SpawnImpactBurst(_rabbitImpactPos);
+                        }
+
+                        if (t >= 1f)
+                        {
+                            _phase = ChoreoPhase.WhipRetract;
+                            _phaseTimer = 0f;
+                            UpdateStatus();
+                        }
+                        break;
+                    }
+
+                    const float extendDur = 0.42f;
+                    float wt = Mathf.Clamp(_phaseTimer / extendDur, 0f, 1f);
+                    float ease = 1f - Mathf.Pow(1f - wt, 2.5f);
 
                     _fairy2D.SetPose(FairyPoseKind.WhipStrike);
                     _fairy2D.SetWhipRibbonState(true, iconCenter, ease);
                     _fairyExtraTilt = ComputeGentleAimTilt(_fairyPos, iconCenter);
                     _fairyPos = _fairyPos.Lerp(ClampFairyCenter(_fairyTargetPos + new Vector2(_fairyFaceRight ? -20f : 20f, -8f)), Mathf.Clamp(dt * 6f, 0f, 1f));
 
-                    if (!_whipImpactFired && t >= 0.86f)
+                    if (!_whipImpactFired && wt >= 0.86f)
                     {
                         _whipImpactFired = true;
                         Vector2 whipDir = (iconCenter - _fairyPos).Normalized();
@@ -672,7 +771,7 @@ namespace FeitianDesktop
                         _fairy2D.SpawnImpactBurst(iconCenter);
                     }
 
-                    if (t >= 1f)
+                    if (wt >= 1f)
                     {
                         _phase = ChoreoPhase.WhipRetract;
                         _phaseTimer = 0f;
@@ -682,14 +781,49 @@ namespace FeitianDesktop
 
                 case ChoreoPhase.WhipRetract:
                 {
+                    if (IsJadeRabbitMode)
+                    {
+                        // Jade Rabbit bounces playfully away in 3 energetic hops until it vanishes off-screen!
+                        const float escapeDur = 1.20f;
+                        float t = Mathf.Clamp(_phaseTimer / escapeDur, 0f, 1f);
+                        Vector2 canvas = GetEffectiveCanvasSize();
+                        float targetEdgeX = _rabbitEscapeDirX < 0f ? -120f : canvas.X + 120f;
+                        float floorY = Mathf.Clamp(_rabbitImpactPos.Y + 90f, 120f, _safeMaxFloorY - 24f);
+                        Vector2 escapeEnd = new(targetEdgeX, floorY);
+                        Vector2 linear = _rabbitImpactPos.Lerp(escapeEnd, t);
+
+                        float hopPhase = t * 3.0f; // 3 bouncy hops
+                        float hopSin = MathF.Abs(Mathf.Sin(hopPhase * Mathf.Pi));
+                        float hopHeight = 82f * (1f - t * 0.25f);
+                        Vector2 rPos = new(linear.X, linear.Y - hopSin * hopHeight);
+                        bool rFaceRight = _rabbitEscapeDirX > 0f;
+                        float stretchX = 0.96f + hopSin * 0.16f;
+                        float stretchY = 1.06f - hopSin * 0.12f;
+                        float rot = Mathf.Cos(hopPhase * Mathf.Pi) * 0.22f * (rFaceRight ? -1f : 1f);
+                        float alpha = t > 0.84f ? Mathf.Clamp((1f - t) / 0.16f, 0f, 1f) : 1f;
+
+                        _fairy2D.SetPose(t < 0.55f ? FairyPoseKind.WhipStrike : FairyPoseKind.OopsSurprised);
+                        _fairy2D.SetRabbitSpriteState(true, rPos, rFaceRight, rot, stretchX, stretchY, alpha);
+                        _fairyPos = _fairyPos.Lerp(_fairyTargetPos, Mathf.Clamp(dt * 3.0f, 0f, 1f));
+
+                        if (t >= 1f)
+                        {
+                            _fairy2D.SetRabbitHidden();
+                            _phase = ChoreoPhase.WhipOopsReaction;
+                            _phaseTimer = 0f;
+                            UpdateStatus();
+                        }
+                        break;
+                    }
+
                     const float retractDur = 0.45f;
-                    float t = Mathf.Clamp(_phaseTimer / retractDur, 0f, 1f);
-                    float ease = Mathf.Pow(1f - t, 1.8f);
+                    float rt = Mathf.Clamp(_phaseTimer / retractDur, 0f, 1f);
+                    float ease = Mathf.Pow(1f - rt, 1.8f);
                     Vector2 iconCenter = _whipTargetIcon != null ? _whipTargetIcon.OriginalPos + new Vector2(24f, 24f) : _fairyPos + new Vector2(-400f, 0f);
                     _fairy2D.SetWhipRibbonState(ease > 0.02f, iconCenter, ease);
                     _fairyPos = _fairyPos.Lerp(_fairyTargetPos, Mathf.Clamp(dt * 3.5f, 0f, 1f));
 
-                    if (t >= 1f)
+                    if (rt >= 1f)
                     {
                         _fairy2D.SetWhipRibbonState(false, Vector2.Zero, 0f);
                         // Transition into adorable "oops! I accidentally knocked it down!" reaction looking down at the fallen icon!
@@ -704,9 +838,58 @@ namespace FeitianDesktop
                 {
                     _fairy2D.SetPose(FairyPoseKind.OopsSurprised);
                     _fairy2D.SetWhipRibbonState(false, Vector2.Zero, 0f);
+                    _fairy2D.SetRabbitHidden();
                     Vector2 lookPt = _fallenBodies.Count > 0
                         ? _fallenBodies[^1].GlobalPosition
                         : new Vector2(GetEffectiveCanvasSize().X * 0.35f, _safeMaxFloorY);
+
+                    if (IsJadeRabbitMode)
+                    {
+                        // Chang'e looks embarrassed, peeks LEFT, peeks RIGHT to make sure nobody saw, then hurries to pick it up!
+                        if (_phaseTimer < 0.65f)
+                        {
+                            _fairyFaceRight = lookPt.X > _fairyPos.X;
+                            _fairyExtraTilt = ComputeGentleAimTilt(_fairyPos, lookPt) * 1.05f;
+                        }
+                        else if (_phaseTimer < 1.35f)
+                        {
+                            // Peek left nervously
+                            _fairyFaceRight = false;
+                            _fairyExtraTilt = -0.075f;
+                        }
+                        else if (_phaseTimer < 2.05f)
+                        {
+                            // Peek right nervously
+                            _fairyFaceRight = true;
+                            _fairyExtraTilt = 0.075f;
+                        }
+                        else
+                        {
+                            // Nobody noticed! Turn back toward the fallen icon with a small hurried lift
+                            _fairyFaceRight = lookPt.X > _fairyPos.X;
+                            _fairyExtraTilt = ComputeGentleAimTilt(_fairyPos, lookPt) * 1.15f;
+                        }
+
+                        float bobOff = _phaseTimer >= 2.05f ? -22f : -12f;
+                        Vector2 peekHover = ClampFairyCenter(_fairyTargetPos + new Vector2(0f, bobOff));
+                        _fairyPos = _fairyPos.Lerp(peekHover, Mathf.Clamp(dt * 3.4f, 0f, 1f));
+
+                        if (_phaseTimer >= 2.45f)
+                        {
+                            _whipTargetIcon = null;
+                            if (_fallenBodies.Count > 0)
+                            {
+                                StartSequentialPickup();
+                            }
+                            else
+                            {
+                                ResetToIdle();
+                                BeginRabbitReturnToEmbrace();
+                            }
+                        }
+                        break;
+                    }
+
                     _fairyFaceRight = lookPt.X > _fairyPos.X;
                     _fairyExtraTilt = ComputeGentleAimTilt(_fairyPos, lookPt) * 1.15f;
                     // Gentle startled hover recoil upward slightly while glancing sheepishly down at the rolling icon
@@ -732,6 +915,7 @@ namespace FeitianDesktop
 
                     _fairy2D.SetPose(FairyPoseKind.PickupReach);
                     _fairy2D.SetWhipRibbonState(false, Vector2.Zero, 0f);
+                    _fairy2D.SetRabbitHidden();
 
                     Vector2 iconPos = _pickupTargetBody.GlobalPosition;
                     _fairyFaceRight = iconPos.X > GetEffectiveCanvasSize().X * 0.65f;
@@ -739,7 +923,9 @@ namespace FeitianDesktop
                     _fairyTargetPos = ClampFairyCenter(iconPos - handOff);
                     _fairyExtraTilt = ComputeGentleAimTilt(_fairyTargetPos, iconPos);
 
-                    _fairyPos = _fairyPos.Lerp(_fairyTargetPos, Mathf.Clamp(dt * 6.0f, 0f, 1f));
+                    float approachSpeed = IsJadeRabbitMode ? 7.6f : 6.0f;
+                    float hurryStepBob = IsJadeRabbitMode ? Mathf.Sin(_phaseTimer * 11f) * 4.5f : 0f;
+                    _fairyPos = _fairyPos.Lerp(_fairyTargetPos + new Vector2(0f, hurryStepBob), Mathf.Clamp(dt * approachSpeed, 0f, 1f));
                     _fairy2D.SetPickupTether(_fairyPos.DistanceTo(_fairyTargetPos) < 70f, iconPos);
 
                     if (_fairyPos.DistanceTo(_fairyTargetPos) < 26f || _phaseTimer >= 1.50f)
@@ -785,7 +971,8 @@ namespace FeitianDesktop
                     _fairyTargetPos = ClampFairyCenter(slotPos - handOff);
                     _fairyExtraTilt = ComputeGentleAimTilt(_fairyTargetPos, slotPos);
 
-                    _fairyPos = _fairyPos.Lerp(_fairyTargetPos, Mathf.Clamp(dt * 5.6f, 0f, 1f));
+                    float carrySpeed = IsJadeRabbitMode ? 7.0f : 5.6f;
+                    _fairyPos = _fairyPos.Lerp(_fairyTargetPos, Mathf.Clamp(dt * carrySpeed, 0f, 1f));
                     float distToBodyTarget = _fairyPos.DistanceTo(_fairyTargetPos);
                     // Blend smoothly from palm to exact original slot as fairy arrives so edge-row icons land accurately while fairy stays 100% on-screen!
                     float snapBlend = Mathf.Clamp(1f - distToBodyTarget / 140f, 0f, 1f);
@@ -904,6 +1091,8 @@ namespace FeitianDesktop
         private void StartRandomRibbonWhip()
         {
             if (_cfg.VisualOnlyMode) return;
+            _rabbitReturnTimer = -1f;
+            _fairy2D?.SetRabbitHidden();
             ReleaseCarriedPickupTarget();
             var standing = new List<RealDesktopIcon>();
             for (int i = 0; i < _realIcons.Count; i++)
@@ -980,8 +1169,21 @@ namespace FeitianDesktop
             }
             else
             {
+                bool triggerRabbitReturn = IsJadeRabbitMode && _phase != ChoreoPhase.IdleHover;
                 ResetToIdle();
+                if (triggerRabbitReturn) BeginRabbitReturnToEmbrace();
             }
+        }
+
+        private void BeginRabbitReturnToEmbrace()
+        {
+            if (!IsJadeRabbitMode) return;
+            Vector2 canvas = GetEffectiveCanvasSize();
+            float startX = _rabbitEscapeDirX < 0f ? -80f : canvas.X + 80f;
+            float startY = Mathf.Clamp(_fairyPos.Y + 60f, 140f, _safeMaxFloorY - 24f);
+            _rabbitReturnStartPos = new Vector2(startX, startY);
+            _rabbitReturnTimer = 0f;
+            UpdateStatus();
         }
 
         private void ResetToIdle()
@@ -996,6 +1198,7 @@ namespace FeitianDesktop
             _fairy2D?.SetPose(FairyPoseKind.Idle);
             _fairy2D?.SetWhipRibbonState(false, Vector2.Zero, 0f);
             _fairy2D?.SetPickupTether(false, Vector2.Zero);
+            _fairy2D?.SetRabbitHidden();
             _fairyExtraTilt = 0f;
             UpdateStatus();
         }
@@ -1201,15 +1404,32 @@ namespace FeitianDesktop
             return bestSpot;
         }
 
-        private string PhaseDisplayName() => _phase switch
+        private string PhaseDisplayName()
         {
-            ChoreoPhase.IdleHover => "凌空悬停",
-            ChoreoPhase.WhipPositioning or ChoreoPhase.WhipExtend or ChoreoPhase.WhipRetract => "长飘带横扫打落",
-            ChoreoPhase.WhipOopsReaction => "哎呀不小心打掉了~",
-            ChoreoPhase.PickupFlyToIcon or ChoreoPhase.PickupGrabPause => "飞往地面拾取图标",
-            ChoreoPhase.PickupCarryToSlot or ChoreoPhase.PickupPlacePause => "亲手送回原位",
-            _ => "运行中"
-        };
+            if (IsJadeRabbitMode)
+            {
+                return _phase switch
+                {
+                    ChoreoPhase.IdleHover => _rabbitReturnTimer >= 0f ? "玉兔蹦回怀中~" : "怀抱玉兔·凌空轻悬",
+                    ChoreoPhase.WhipPositioning => "玉兔蓄势待跃",
+                    ChoreoPhase.WhipExtend => "玉兔跃出撞落快捷方式",
+                    ChoreoPhase.WhipRetract => "玉兔撒欢跑没影了~",
+                    ChoreoPhase.WhipOopsReaction => "不好意思四处偷看...",
+                    ChoreoPhase.PickupFlyToIcon or ChoreoPhase.PickupGrabPause => "趁没人赶快跑去捡起",
+                    ChoreoPhase.PickupCarryToSlot or ChoreoPhase.PickupPlacePause => "悄悄放回原位复原",
+                    _ => "运行中"
+                };
+            }
+            return _phase switch
+            {
+                ChoreoPhase.IdleHover => "凌空悬停",
+                ChoreoPhase.WhipPositioning or ChoreoPhase.WhipExtend or ChoreoPhase.WhipRetract => "长飘带横扫打落",
+                ChoreoPhase.WhipOopsReaction => "哎呀不小心打掉了~",
+                ChoreoPhase.PickupFlyToIcon or ChoreoPhase.PickupGrabPause => "飞往地面拾取图标",
+                ChoreoPhase.PickupCarryToSlot or ChoreoPhase.PickupPlacePause => "亲手送回原位",
+                _ => "运行中"
+            };
+        }
 
         private void UpdateStatus()
         {

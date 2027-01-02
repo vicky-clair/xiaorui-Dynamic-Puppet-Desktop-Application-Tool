@@ -14,11 +14,15 @@ namespace FeitianDesktop
         public string Id { get; set; }
         public string DisplayName { get; set; }
         public string FolderPath { get; set; }
+        public string BehaviorMode { get; set; } = "ribbon_whip";
         public string ParticleHex { get; set; } = "#FFE08C";
         public string RibbonTopHex { get; set; } = "#E08F61";
         public string RibbonMidHex { get; set; } = "#6BAEA3";
         public string RibbonBotHex { get; set; } = "#E69966";
         public bool IsPhotoreal2D { get; set; } = true;
+
+        public bool IsJadeRabbitMode =>
+            string.Equals(BehaviorMode, "jade_rabbit", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>
@@ -88,6 +92,7 @@ namespace FeitianDesktop
                             if (loaded != null)
                             {
                                 if (!string.IsNullOrWhiteSpace(loaded.DisplayName)) skin.DisplayName = loaded.DisplayName.Trim();
+                                if (!string.IsNullOrWhiteSpace(loaded.BehaviorMode)) skin.BehaviorMode = loaded.BehaviorMode.Trim().ToLowerInvariant();
                                 if (!string.IsNullOrWhiteSpace(loaded.ParticleHex) && Color.HtmlIsValid(loaded.ParticleHex)) skin.ParticleHex = loaded.ParticleHex;
                                 if (!string.IsNullOrWhiteSpace(loaded.RibbonTopHex) && Color.HtmlIsValid(loaded.RibbonTopHex)) skin.RibbonTopHex = loaded.RibbonTopHex;
                                 if (!string.IsNullOrWhiteSpace(loaded.RibbonMidHex) && Color.HtmlIsValid(loaded.RibbonMidHex)) skin.RibbonMidHex = loaded.RibbonMidHex;

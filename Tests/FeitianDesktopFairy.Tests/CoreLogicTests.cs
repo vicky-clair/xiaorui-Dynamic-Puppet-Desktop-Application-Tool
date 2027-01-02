@@ -206,5 +206,33 @@ namespace FeitianDesktopFairy.Tests
             Assert.True(Win32DesktopBridge.IsOutsideVirtualDesktop(8000, 6240, 0, 0, 5600, 3840));
             Assert.True(Win32DesktopBridge.IsOutsideVirtualDesktop(-4000, -4000, 0, 0, 5600, 3840));
         }
+
+        [Fact]
+        public void SkinDefinition_IsJadeRabbitMode_DistinguishesBehaviorModes()
+        {
+            var defaultSkin = new SkinDefinition { Id = "dunhuang_feitian_photoreal" };
+            var changeSkin = new SkinDefinition { Id = "change_yutu", BehaviorMode = "jade_rabbit" };
+
+            Assert.False(defaultSkin.IsJadeRabbitMode);
+            Assert.True(changeSkin.IsJadeRabbitMode);
+        }
+
+        [Fact]
+        public void PhotorealFairy2D_ComputeParabolicLeap_PeaksAtMidpointAndLandsOnTarget()
+        {
+            var start = new Godot.Vector2(1000f, 500f);
+            var end = new Godot.Vector2(400f, 500f);
+
+            var p0 = PhotorealFairy2D.ComputeParabolicLeap(start, end, 0f, 120f);
+            var pMid = PhotorealFairy2D.ComputeParabolicLeap(start, end, 0.5f, 120f);
+            var p1 = PhotorealFairy2D.ComputeParabolicLeap(start, end, 1f, 120f);
+
+            Assert.Equal(start.X, p0.X, 1);
+            Assert.Equal(start.Y, p0.Y, 1);
+            Assert.Equal(700f, pMid.X, 1);
+            Assert.Equal(380f, pMid.Y, 1);
+            Assert.Equal(end.X, p1.X, 1);
+            Assert.Equal(end.Y, p1.Y, 1);
+        }
     }
 }

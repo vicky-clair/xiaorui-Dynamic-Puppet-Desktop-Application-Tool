@@ -1,0 +1,9 @@
+{
+  "Id": "change_yutu",
+  "DisplayName": "广寒仙子·嫦娥抱玉兔",
+  "BehaviorMode": "jade_rabbit",
+  "ParticleHex": "#FFF2B2",
+  "RibbonTopHex": "#DCEBFF",
+  "RibbonMidHex": "#F5D99B",
+  "RibbonBotHex": "#C7D8F5"
+}

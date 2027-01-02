@@ -918,9 +918,9 @@ namespace FeitianDesktop
                         _ => DWPOS_FIT
                     };
 
-                // Clean dark background for letterbox areas in Contain (适应) mode
-                try { dwp.SetBackgroundColor(0x00141212); } catch { }
-                dwp.SetPosition(pos);
+                // Clean dark background for letterbox areas in Contain (适应) mode (avoid redundant shell repaint if unchanged)
+                try { if (dwp.GetBackgroundColor() != 0x00141212) dwp.SetBackgroundColor(0x00141212); } catch { }
+                try { if (dwp.GetPosition() != pos) dwp.SetPosition(pos); } catch { dwp.SetPosition(pos); }
 
                 if (activeMonitors.Count == 0)
                 {
@@ -928,7 +928,7 @@ namespace FeitianDesktop
                     if (!string.IsNullOrEmpty(fallbackPath))
                     {
                         dwp.SetWallpaper(null, fallbackPath);
-                        dwp.SetPosition(pos);
+                        if (dwp.GetPosition() != pos) dwp.SetPosition(pos);
                     }
                     return 1;
                 }
@@ -939,7 +939,7 @@ namespace FeitianDesktop
                     if (!string.IsNullOrEmpty(spanPath))
                     {
                         dwp.SetWallpaper(null, spanPath);
-                        dwp.SetPosition(DWPOS_SPAN);
+                        if (dwp.GetPosition() != DWPOS_SPAN) dwp.SetPosition(DWPOS_SPAN);
                     }
                     return activeMonitors.Count;
                 }
@@ -953,7 +953,7 @@ namespace FeitianDesktop
                     {
                         try { dwp.SetWallpaper(targetId, primPath); }
                         catch { dwp.SetWallpaper(null, primPath); }
-                        dwp.SetPosition(pos);
+                        if (dwp.GetPosition() != pos) dwp.SetPosition(pos);
                     }
                     return 1;
                 }
@@ -965,7 +965,7 @@ namespace FeitianDesktop
                     {
                         foreach (var m in activeMonitors)
                             dwp.SetWallpaper(m.id, sharedPath);
-                        dwp.SetPosition(pos);
+                        if (dwp.GetPosition() != pos) dwp.SetPosition(pos);
                     }
                     return activeMonitors.Count;
                 }
@@ -977,7 +977,7 @@ namespace FeitianDesktop
                     if (!string.IsNullOrEmpty(slotPath))
                         dwp.SetWallpaper(activeMonitors[slot].id, slotPath);
                 }
-                dwp.SetPosition(pos);
+                if (dwp.GetPosition() != pos) dwp.SetPosition(pos);
                 return activeMonitors.Count;
             }
             catch (Exception ex)

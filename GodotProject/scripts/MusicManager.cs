@@ -17,7 +17,8 @@ namespace FeitianDesktop
         private int _loadVersion;
 
         public string CurrentFileName { get; private set; } = "未加载音乐";
-        public bool IsPlaying => _player != null && _player.Playing;
+        public bool HasStream => _player != null && _player.Stream != null;
+        public bool IsPlaying => _player != null && _player.Playing && !_player.StreamPaused;
 
         public override void _Ready()
         {
@@ -50,6 +51,7 @@ namespace FeitianDesktop
 
                 byte[] data = File.ReadAllBytes(absPath);
                 var stream = new AudioStreamMP3 { Data = data, Loop = loop };
+                _player.StreamPaused = false;
                 _player.Stop();
                 _player.Stream = stream;
                 SetVolumeLinear(volumeLinear);
@@ -123,6 +125,7 @@ namespace FeitianDesktop
                         return;
                     }
                     var stream = new AudioStreamMP3 { Data = data, Loop = loop };
+                    _player.StreamPaused = false;
                     _player.Stop();
                     _player.Stream = stream;
                     SetVolumeLinear(volumeLinear);
@@ -136,8 +139,34 @@ namespace FeitianDesktop
         public void SetPlaying(bool play)
         {
             if (_player == null || _player.Stream == null) return;
-            if (play) { if (!_player.Playing) _player.Play(); }
-            else _player.Stop();
+            if (play)
+            {
+                if (_player.StreamPaused) _player.StreamPaused = false;
+                else if (!_player.Playing) _player.Play();
+            }
+            else
+            {
+                _player.StreamPaused = false;
+                _player.Stop();
+            }
+        }
+
+        public bool TogglePause()
+        {
+            if (_player == null || _player.Stream == null) return false;
+            if (_player.Playing && !_player.StreamPaused)
+            {
+                _player.StreamPaused = true;
+                return false;
+            }
+            if (_player.StreamPaused)
+            {
+                _player.StreamPaused = false;
+                return true;
+            }
+            _player.StreamPaused = false;
+            _player.Play();
+            return _player.Playing;
         }
 
         public void SetLoop(bool loop)

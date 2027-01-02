@@ -50,6 +50,7 @@ namespace FeitianDesktop
         public event Action OnWallpaperClearRequested;
         public event Action<string> OnMp3ImportRequested;
         public event Action<bool> OnMusicPlayToggled;
+        public event Action OnMusicPauseToggled;
         public event Action<float> OnMusicVolumeChanged;
         public event Action<bool> OnMusicLoopChanged;
         public event Action<string, HotkeyBinding> OnHotkeyRebound;
@@ -287,6 +288,17 @@ namespace FeitianDesktop
         {
             _stateMusicPlaying = isPlaying;
             RefreshMusicButtons();
+            RefreshTrayMusicMenuItem();
+        }
+
+        private string GetTrayMusicMenuLabel() => _stateMusicPlaying ? "暂停音乐" : "继续 / 播放音乐";
+
+        private void RefreshTrayMusicMenuItem()
+        {
+            if (_trayMenu == null || !IsInstanceValid(_trayMenu)) return;
+            int idx = _trayMenu.GetItemIndex(6);
+            if (idx >= 0)
+                _trayMenu.SetItemText(idx, GetTrayMusicMenuLabel());
         }
 
         private void BuildSystemTray()
@@ -300,6 +312,7 @@ namespace FeitianDesktop
             _trayMenu.AddItem("隐藏 / 显示仙女", 4);
             _trayMenu.AddSeparator();
             _trayMenu.AddItem("下一张壁纸", 5);
+            _trayMenu.AddItem(GetTrayMusicMenuLabel(), 6);
             _trayMenu.AddSeparator();
             _trayMenu.AddItem("安全退出（恢复桌面）", 99);
             _trayMenu.IdPressed += id =>
@@ -312,6 +325,7 @@ namespace FeitianDesktop
                     case 3: OnActionRequested?.Invoke("TriggerRestore"); break;
                     case 4: OnActionRequested?.Invoke("ToggleVisibility"); break;
                     case 5: OnWallpaperNextRequested?.Invoke(); break;
+                    case 6: OnMusicPauseToggled?.Invoke(); break;
                     case 99: OnSafeQuitRequested?.Invoke(); break;
                 }
             };
