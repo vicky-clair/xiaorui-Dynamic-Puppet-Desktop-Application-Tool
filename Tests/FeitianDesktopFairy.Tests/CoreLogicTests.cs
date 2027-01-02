@@ -272,5 +272,34 @@ namespace FeitianDesktopFairy.Tests
             Assert.Equal(5, MainDesktopOverlay.ComputeSantaVanishCount(8, 5));
             Assert.Equal(0, MainDesktopOverlay.ComputeSantaVanishCount(8, 0));
         }
+
+        [Fact]
+        public void TrayConsoleWindow_ComputeTrayMenuPosition_ClampsAboveBottomTaskbarAndInsideScreen()
+        {
+            var bounds = new Godot.Rect2I(0, 0, 3440, 1392);
+            var menuSz = new Godot.Vector2I(228, 316);
+
+            // Right-clicking near bottom-right system tray (3380, 1410) must open cleanly above taskbar & inside bounds
+            var pos = TrayConsoleWindow.ComputeTrayMenuPosition(new Godot.Vector2I(3380, 1410), menuSz, bounds);
+            Assert.InRange(pos.X, 8, 3440 - 228 - 8);
+            Assert.InRange(pos.Y, 8, 1392 - 316 - 8);
+
+            // Right-clicking near top edge (500, 10) opens cleanly below cursor inside bounds
+            var topPos = TrayConsoleWindow.ComputeTrayMenuPosition(new Godot.Vector2I(500, 10), menuSz, bounds);
+            Assert.InRange(topPos.X, 8, 3440 - 228 - 8);
+            Assert.Equal(18, topPos.Y);
+        }
+
+        [Fact]
+        public void PhotorealFairy2D_ComputeDisplaySizeForScreen_NeverThrowsOnZeroStartupViewport()
+        {
+            float normal = PhotorealFairy2D.ComputeDisplaySizeForScreen(Godot.Vector2.Zero, "medium", isWideSleigh: false);
+            float santa = PhotorealFairy2D.ComputeDisplaySizeForScreen(Godot.Vector2.Zero, "medium", isWideSleigh: true);
+            float tinySanta = PhotorealFairy2D.ComputeDisplaySizeForScreen(new Godot.Vector2(300f, 300f), "large", isWideSleigh: true);
+
+            Assert.InRange(normal, 140f, 520f);
+            Assert.InRange(santa, 260f, 680f);
+            Assert.InRange(tinySanta, 260f, 680f);
+        }
     }
 }

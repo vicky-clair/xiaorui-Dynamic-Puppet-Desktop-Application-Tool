@@ -908,7 +908,7 @@ namespace FeitianDesktop
                         float t = Mathf.Clamp(_phaseTimer / escapeDur, 0f, 1f);
                         Vector2 canvas = GetEffectiveCanvasSize();
                         float targetEdgeX = _rabbitEscapeDirX < 0f ? -120f : canvas.X + 120f;
-                        float floorY = Mathf.Clamp(_rabbitImpactPos.Y + 90f, 120f, _safeMaxFloorY - 24f);
+                        float floorY = Mathf.Clamp(_rabbitImpactPos.Y + 90f, 120f, Mathf.Max(120f, _safeMaxFloorY - 24f));
                         Vector2 escapeEnd = new(targetEdgeX, floorY);
                         Vector2 linear = _rabbitImpactPos.Lerp(escapeEnd, t);
 
@@ -1411,14 +1411,15 @@ namespace FeitianDesktop
         private Vector2 GetEffectiveCanvasSize()
         {
             Vector2 monSz = new(_monitorRect.Size.X, _monitorRect.Size.Y);
+            bool monValid = monSz.X > 200f && monSz.Y > 200f;
             var vp = GetViewport();
             if (vp != null)
             {
                 Vector2 vpSz = vp.GetVisibleRect().Size;
                 if (vpSz.X > 200f && vpSz.Y > 200f)
-                    return new Vector2(Mathf.Min(monSz.X, vpSz.X), Mathf.Min(monSz.Y, vpSz.Y));
+                    return monValid ? new Vector2(Mathf.Min(monSz.X, vpSz.X), Mathf.Min(monSz.Y, vpSz.Y)) : vpSz;
             }
-            return monSz;
+            return monValid ? monSz : new Vector2(1920f, 1080f);
         }
 
         /// <summary>
@@ -1602,7 +1603,7 @@ namespace FeitianDesktop
             if (!IsJadeRabbitMode) return;
             Vector2 canvas = GetEffectiveCanvasSize();
             float startX = _rabbitEscapeDirX < 0f ? -80f : canvas.X + 80f;
-            float startY = Mathf.Clamp(_fairyPos.Y + 60f, 140f, _safeMaxFloorY - 24f);
+            float startY = Mathf.Clamp(_fairyPos.Y + 60f, 140f, Mathf.Max(140f, _safeMaxFloorY - 24f));
             _rabbitReturnStartPos = new Vector2(startX, startY);
             _rabbitReturnTimer = 0f;
             UpdateStatus();

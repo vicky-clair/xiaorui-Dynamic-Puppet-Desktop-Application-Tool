@@ -129,7 +129,10 @@ namespace FeitianDesktop
 
         private ConsoleThemePalette _theme;
         private StatusIndicator _trayIcon;
-        private PopupMenu _trayMenu;
+        private Window _trayMenuWin;
+        private PanelContainer _trayMenuRoot;
+        private float _trayMenuOpenGuardTimer;
+        private bool _suppressTrayMenuHide;
         private Window _consoleWin;
         private PanelContainer _rootBgPanel;
 
@@ -288,58 +291,193 @@ namespace FeitianDesktop
         {
             _stateMusicPlaying = isPlaying;
             RefreshMusicButtons();
-            RefreshTrayMusicMenuItem();
+            if (_trayMenuWin != null && IsInstanceValid(_trayMenuWin) && _trayMenuWin.Visible)
+                RebuildTrayContextMenuContents();
         }
 
-        private string GetTrayMusicMenuLabel() => _stateMusicPlaying ? "暂停音乐" : "继续 / 播放音乐";
-
-        private void RefreshTrayMusicMenuItem()
-        {
-            if (_trayMenu == null || !IsInstanceValid(_trayMenu)) return;
-            int idx = _trayMenu.GetItemIndex(6);
-            if (idx >= 0)
-                _trayMenu.SetItemText(idx, GetTrayMusicMenuLabel());
-        }
+        private string GetTrayMusicMenuLabel() => _stateMusicPlaying ? "⏸  暂停音乐" : "▶  继续 / 播放音乐";
 
         private void BuildSystemTray()
         {
-            _trayMenu = new PopupMenu { Name = "TrayMenu" };
-            _trayMenu.AddItem("打开控制台", 0);
-            _trayMenu.AddSeparator();
-            _trayMenu.AddItem("暂停 / 继续仙女", 1);
-            _trayMenu.AddItem("立即飘带扫落图标", 2);
-            _trayMenu.AddItem("亲手捡回所有图标", 3);
-            _trayMenu.AddItem("隐藏 / 显示仙女", 4);
-            _trayMenu.AddSeparator();
-            _trayMenu.AddItem("下一张壁纸", 5);
-            _trayMenu.AddItem(GetTrayMusicMenuLabel(), 6);
-            _trayMenu.AddSeparator();
-            _trayMenu.AddItem("安全退出（恢复桌面）", 99);
-            _trayMenu.IdPressed += id =>
-            {
-                switch (id)
-                {
-                    case 0: ShowConsole(); break;
-                    case 1: OnActionRequested?.Invoke("TogglePause"); break;
-                    case 2: OnActionRequested?.Invoke("TriggerSweep"); break;
-                    case 3: OnActionRequested?.Invoke("TriggerRestore"); break;
-                    case 4: OnActionRequested?.Invoke("ToggleVisibility"); break;
-                    case 5: OnWallpaperNextRequested?.Invoke(); break;
-                    case 6: OnMusicPauseToggled?.Invoke(); break;
-                    case 99: OnSafeQuitRequested?.Invoke(); break;
-                }
-            };
-            AddChild(_trayMenu);
-
+            // Do NOT bind StatusIndicator.Menu on Windows: Godot 4.4's NativeMenuWindows::popup()
+            // uses the main overlay HWND (which has WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | HWND_BOTTOM),
+            // causing Windows TrackPopupMenuEx to fail focus/clicks on right-click.
+            // Leaving Menu unset routes BOTH Left and Right clicks cleanly to Pressed!
             _trayIcon = new StatusIndicator
             {
                 Name = "FeitianTrayIcon",
-                Tooltip = "敦煌飞天桌面精灵（右键菜单 / 左键控制台）",
+                Tooltip = "敦煌飞天桌面精灵（左键控制台 / 右键快捷菜单）",
                 Icon = CreateGoldenLotusTrayIcon()
             };
-            _trayIcon.Pressed += (btn, _) => { if (btn == (int)MouseButton.Left) ToggleConsole(); };
+            _trayIcon.Pressed += (btn, pos) =>
+            {
+                if (btn == (int)MouseButton.Left)
+                {
+                    HideTrayContextMenu();
+                    ToggleConsole();
+                }
+                else if (btn == (int)MouseButton.Right)
+                {
+                    Vector2I clickPos = (pos.X == 0 && pos.Y == 0) ? DisplayServer.MouseGetPosition() : pos;
+                    ShowTrayContextMenu(clickPos);
+                }
+            };
             AddChild(_trayIcon);
-            _trayIcon.Menu = _trayMenu.GetPath();
+
+            EnsureTrayMenuWindowHost();
+        }
+
+        private void EnsureTrayMenuWindowHost()
+        {
+            if (_trayMenuWin != null && IsInstanceValid(_trayMenuWin)) return;
+            _trayMenuWin = new Window
+            {
+                Name = "FeitianTrayMenuWindow",
+                Title = "FeitianTrayMenu",
+                Size = new Vector2I(228, 320),
+                Visible = false,
+                Borderless = true,
+                Transient = false,
+                Unresizable = true,
+                AlwaysOnTop = true
+            };
+            _trayMenuWin.CloseRequested += HideTrayContextMenu;
+            _trayMenuWin.FocusExited += () =>
+            {
+                if (!_suppressTrayMenuHide && _trayMenuOpenGuardTimer <= 0f)
+                    HideTrayContextMenu();
+            };
+            AddChild(_trayMenuWin);
+        }
+
+        public static Vector2I ComputeTrayMenuPosition(Vector2I clickPos, Vector2I menuSize, Rect2I screenBounds)
+        {
+            int margin = 8;
+            int minX = screenBounds.Position.X + margin;
+            int maxX = Math.Max(minX, screenBounds.End.X - menuSize.X - margin);
+            int minY = screenBounds.Position.Y + margin;
+            int maxY = Math.Max(minY, screenBounds.End.Y - menuSize.Y - margin);
+
+            int targetX = clickPos.X - menuSize.X / 2;
+            // Open above cursor near bottom taskbar, or below cursor if clicked near top edge
+            int targetY = (clickPos.Y - menuSize.Y - margin >= minY)
+                ? clickPos.Y - menuSize.Y - margin
+                : clickPos.Y + margin;
+
+            return new Vector2I(Math.Clamp(targetX, minX, maxX), Math.Clamp(targetY, minY, maxY));
+        }
+
+        private void ShowTrayContextMenu(Vector2I clickPos)
+        {
+            EnsureTrayMenuWindowHost();
+            RebuildTrayContextMenuContents();
+
+            Vector2I menuSize = new(228, 316);
+            _trayMenuWin.Size = menuSize;
+
+            // Find the monitor containing clickPos (fallback to primary)
+            int scrIdx = DisplayServer.GetPrimaryScreen();
+            int scrCount = DisplayServer.GetScreenCount();
+            for (int i = 0; i < scrCount; i++)
+            {
+                Rect2I r = new(DisplayServer.ScreenGetPosition(i), DisplayServer.ScreenGetSize(i));
+                if (r.HasPoint(clickPos)) { scrIdx = i; break; }
+            }
+            Rect2I usable = DisplayServer.ScreenGetUsableRect(scrIdx);
+            Rect2I bounds = (usable.Size.X > 200 && usable.Size.Y > 200)
+                ? usable
+                : new Rect2I(DisplayServer.ScreenGetPosition(scrIdx), DisplayServer.ScreenGetSize(scrIdx));
+
+            _trayMenuOpenGuardTimer = 0.28f;
+            _trayMenuWin.Position = ComputeTrayMenuPosition(clickPos, menuSize, bounds);
+            _trayMenuWin.AlwaysOnTop = true;
+            _trayMenuWin.Visible = true;
+            CallDeferred(nameof(ActivateTrayContextMenuWindow));
+        }
+
+        private void ActivateTrayContextMenuWindow()
+        {
+            if (_trayMenuWin == null || !IsInstanceValid(_trayMenuWin) || !_trayMenuWin.Visible || _trayMenuWin.GetWindowId() == 0)
+                return;
+            _suppressTrayMenuHide = true;
+            try
+            {
+                long hwnd = DisplayServer.WindowGetNativeHandle(DisplayServer.HandleType.WindowHandle, _trayMenuWin.GetWindowId());
+                Win32DesktopBridge.BringPopupWindowToForeground(hwnd);
+                _trayMenuWin.GrabFocus();
+            }
+            finally
+            {
+                _suppressTrayMenuHide = false;
+            }
+        }
+
+        private void HideTrayContextMenu()
+        {
+            if (_trayMenuWin != null && IsInstanceValid(_trayMenuWin))
+                _trayMenuWin.Visible = false;
+        }
+
+        private void RebuildTrayContextMenuContents()
+        {
+            if (_trayMenuWin == null || !IsInstanceValid(_trayMenuWin)) return;
+            if (_trayMenuRoot != null && IsInstanceValid(_trayMenuRoot))
+            {
+                _trayMenuWin.RemoveChild(_trayMenuRoot);
+                _trayMenuRoot.QueueFree();
+            }
+            _trayMenuRoot = null;
+
+            _trayMenuRoot = new PanelContainer { Theme = BuildGodotTheme() };
+            _trayMenuRoot.SetAnchorsPreset(Control.LayoutPreset.FullRect);
+            _trayMenuRoot.AddThemeStyleboxOverride("panel", MakeBox(_theme.BgCard, _theme.BorderControl, 1, 10, 8, 8, 8, 8, shadow: true));
+            _trayMenuWin.AddChild(_trayMenuRoot);
+
+            var vbox = new VBoxContainer();
+            vbox.AddThemeConstantOverride("separation", 3);
+            _trayMenuRoot.AddChild(vbox);
+
+            void AddMenuBtn(string label, Action onClick, bool isDanger = false)
+            {
+                var btn = new Button
+                {
+                    Text = label,
+                    Alignment = HorizontalAlignment.Left,
+                    CustomMinimumSize = new Vector2(0, 30),
+                    MouseDefaultCursorShape = Control.CursorShape.PointingHand
+                };
+                btn.AddThemeFontSizeOverride("font_size", 13);
+                Color fg = isDanger ? new Color("#D94242") : _theme.TextPrimary;
+                Color hvBg = isDanger ? new Color("#D94242") : _theme.Accent;
+                SetAllButtonFontColors(btn, fg, Colors.White);
+                btn.AddThemeStyleboxOverride("normal", MakeBox(Colors.Transparent, Colors.Transparent, 0, 7, 10, 4, 10, 4));
+                btn.AddThemeStyleboxOverride("hover", MakeBox(hvBg, Colors.Transparent, 0, 7, 10, 4, 10, 4));
+                btn.AddThemeStyleboxOverride("pressed", MakeBox(hvBg.Darkened(0.12f), Colors.Transparent, 0, 7, 10, 4, 10, 4));
+                btn.Pressed += () =>
+                {
+                    HideTrayContextMenu();
+                    onClick?.Invoke();
+                };
+                vbox.AddChild(btn);
+            }
+
+            void AddDivider()
+            {
+                var sep = new ColorRect { Color = _theme.Divider, CustomMinimumSize = new Vector2(0, 1) };
+                vbox.AddChild(sep);
+            }
+
+            AddMenuBtn("🖥  打开控制台", ShowConsole);
+            AddDivider();
+            AddMenuBtn(_statePaused ? "▶  继续精灵" : "⏸  暂停精灵", () => OnActionRequested?.Invoke("TogglePause"));
+            AddMenuBtn("✨  立即触发互动", () => OnActionRequested?.Invoke("TriggerSweep"));
+            AddMenuBtn("🤲  立即恢复桌面图标", () => OnActionRequested?.Invoke("TriggerRestore"));
+            AddMenuBtn(_stateHidden ? "👁  显示精灵" : "👁  隐藏精灵", () => OnActionRequested?.Invoke("ToggleVisibility"));
+            AddDivider();
+            AddMenuBtn("🖼  下一张壁纸", () => OnWallpaperNextRequested?.Invoke());
+            AddMenuBtn(GetTrayMusicMenuLabel(), () => OnMusicPauseToggled?.Invoke());
+            AddDivider();
+            AddMenuBtn("⏻  安全退出（恢复桌面）", () => OnSafeQuitRequested?.Invoke(), isDanger: true);
         }
 
         /// <summary>
@@ -348,20 +486,13 @@ namespace FeitianDesktop
         /// </summary>
         public void RecreateSystemTray()
         {
+            HideTrayContextMenu();
             if (_trayIcon != null && IsInstanceValid(_trayIcon))
             {
-                _trayIcon.Menu = new NodePath();
                 RemoveChild(_trayIcon);
                 _trayIcon.QueueFree();
             }
             _trayIcon = null;
-
-            if (_trayMenu != null && IsInstanceValid(_trayMenu))
-            {
-                RemoveChild(_trayMenu);
-                _trayMenu.QueueFree();
-            }
-            _trayMenu = null;
 
             BuildSystemTray();
         }
@@ -427,6 +558,7 @@ namespace FeitianDesktop
                 {
                     long hwnd = DisplayServer.WindowGetNativeHandle(DisplayServer.HandleType.WindowHandle, _consoleWin.GetWindowId());
                     Win32DesktopBridge.HideWindowFromTaskbar(hwnd, activateAfter: true);
+                    Win32DesktopBridge.BringPopupWindowToForeground(hwnd);
                     _consoleWin.GrabFocus();
                 }
                 finally
@@ -2353,6 +2485,10 @@ namespace FeitianDesktop
         {
             if (_consoleOpenGuardTimer > 0f)
                 _consoleOpenGuardTimer = MathF.Max(0f, _consoleOpenGuardTimer - (float)delta);
+            if (_trayMenuOpenGuardTimer > 0f)
+                _trayMenuOpenGuardTimer = MathF.Max(0f, _trayMenuOpenGuardTimer - (float)delta);
+            if (_trayMenuWin != null && IsInstanceValid(_trayMenuWin) && _trayMenuWin.Visible && Input.IsKeyPressed(Key.Escape))
+                HideTrayContextMenu();
 
             if (_isDraggingConsole)
             {

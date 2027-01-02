@@ -66,10 +66,12 @@ namespace FeitianDesktop
         private const int SW_SHOWNOACTIVATE = 4;
         private const int SW_SHOW = 5;
 
+        private static readonly IntPtr HWND_TOPMOST = new(-1);
         private static readonly IntPtr HWND_BOTTOM = new(1);
         private const uint SWP_NOSIZE = 0x0001;
         private const uint SWP_NOMOVE = 0x0002;
         private const uint SWP_NOACTIVATE = 0x0010;
+        private const uint SWP_SHOWWINDOW = 0x0040;
         private const uint SWP_NOOWNERZORDER = 0x0200;
         private const uint SWP_NOSENDCHANGING = 0x0400;
         private const uint GW_HWNDNEXT = 2;
@@ -693,7 +695,22 @@ namespace FeitianDesktop
         }
 
         /// <summary>
-        /// Toggles ONLY WS_EX_TRANSPARENT (keeping WS_EX_LAYERED + LWA_ALPHA=255 always intact)
+        /// Ensures a secondary popup/menu window has no taskbar button (WS_EX_TOOLWINDOW),
+        /// never inherits WS_EX_NOACTIVATE/WS_EX_TRANSPARENT, stays topmost above the Windows Taskbar,
+        /// and cleanly claims foreground focus when invoked from a System Tray click.
+        /// </summary>
+        public static void BringPopupWindowToForeground(long nativeWindowId)
+        {
+            IntPtr hwnd = new(nativeWindowId);
+            if (hwnd == IntPtr.Zero) return;
+            long exStyle = GetWindowLongPtr(hwnd, GWL_EXSTYLE).ToInt64();
+            long desired = (exStyle & ~(WS_EX_APPWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT)) | WS_EX_TOOLWINDOW;
+            if (desired != exStyle)
+                SetWindowLongPtr(hwnd, GWL_EXSTYLE, new IntPtr(desired));
+            SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+            ShowWindow(hwnd, SW_SHOW);
+            SetForegroundWindow(hwnd);
+        }
         /// so empty desktop clicks pass straight through to Windows Explorer icons,
         /// while hovering/dragging a fallen icon captures mouse clicks seamlessly.
         /// </summary>

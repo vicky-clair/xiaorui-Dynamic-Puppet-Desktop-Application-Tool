@@ -245,30 +245,36 @@ namespace FeitianDesktop
             _ => 1.00f
         };
 
-        public static float ComputeDisplaySizeForScreen(Vector2 screenSize, string sizePreset = "medium")
+        public static float ComputeDisplaySizeForScreen(Vector2 screenSize, string sizePreset = "medium", bool isWideSleigh = false)
         {
+            // 启动早期 _monitorRect 尚未就绪时（0x0）安全回退到 1920x1080，绝不触发 Mathf.Clamp(min > max) 异常！
+            float w = screenSize.X > 200f ? screenSize.X : 1920f;
+            float h = screenSize.Y > 200f ? screenSize.Y : 1080f;
+
             // 同时按屏幕高度与宽度等比缩放，再叠加「小号/中号/大号」倍率，
             // 并严格按屏幕最大可用包络限幅，确保任意尺寸预设在 13~16 寸高 DPI 笔记本上也绝不超出屏幕边界！
-            float byH = screenSize.Y * 0.27f;
-            float byW = screenSize.X * 0.20f;
+            float byH = h * 0.27f;
+            float byW = w * 0.20f;
             float baseSize = Mathf.Clamp(Mathf.Min(byH, byW), 180f, 410f);
             float scaled = baseSize * GetSizePresetMultiplier(sizePreset);
 
             // 确保 SafeHalfWidth*2 与 SafeHalfHeight*2 始终小于屏幕宽高的 48%（保留任务栏与飘带摆动余量）
-            float maxSafeByScreen = (Mathf.Min(screenSize.X, screenSize.Y) * 0.48f - 36f) / 1.08f;
+            float maxSafeByScreen = (Mathf.Min(w, h) * 0.48f - 36f) / 1.08f;
             float upperBound = Mathf.Clamp(maxSafeByScreen, 180f, 520f);
-            return Mathf.Clamp(scaled, 140f, upperBound);
+            float normalSize = Mathf.Clamp(scaled, 140f, upperBound);
+            if (!isWideSleigh) return normalSize;
+
+            // Santa + decorated reindeer + gift sleigh is a wide cinematic horizontal scene — scale up safely!
+            float sleighMax = Mathf.Max(260f, Mathf.Min(w * 0.56f, 680f));
+            return Mathf.Clamp(normalSize * 1.42f, 260f, sleighMax);
         }
 
         public void SetDisplaySizeForScreen(Vector2 screenSize, string sizePreset = null)
         {
-            _lastKnownScreenSize = screenSize;
+            if (screenSize.X > 200f && screenSize.Y > 200f)
+                _lastKnownScreenSize = screenSize;
             if (!string.IsNullOrEmpty(sizePreset)) _sizePreset = sizePreset;
-            float baseSz = ComputeDisplaySizeForScreen(screenSize, _sizePreset);
-            // Santa + decorated reindeer + gift sleigh is a wide cinematic horizontal scene — scale up slightly!
-            _displaySize = _isSantaSleighSkin
-                ? Mathf.Clamp(baseSz * 1.42f, 260f, Mathf.Min(screenSize.X * 0.56f, 680f))
-                : baseSz;
+            _displaySize = ComputeDisplaySizeForScreen(screenSize, _sizePreset, _isSantaSleighSkin);
             UpdateSpriteScale();
         }
 

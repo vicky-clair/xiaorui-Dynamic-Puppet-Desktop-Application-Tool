@@ -150,8 +150,8 @@ namespace FeitianDesktop
             if (IsBeingDragged)
             {
                 Vector2 target = GetViewport().GetMousePosition() + _dragOffset;
-                target.X = Mathf.Clamp(target.X, EdgeMarginX, _boundsWidth - EdgeMarginX);
-                target.Y = Mathf.Clamp(target.Y, _boundsTop, _restFloorY);
+                target.X = Mathf.Clamp(target.X, EdgeMarginX, Mathf.Max(EdgeMarginX, _boundsWidth - EdgeMarginX));
+                target.Y = Mathf.Clamp(target.Y, _boundsTop, Mathf.Max(_boundsTop, _restFloorY));
                 _dragVelocity = dt > 0.0001f ? (target - _prevDragPos) / dt : Vector2.Zero;
                 _prevDragPos = target;
                 GlobalPosition = target;
