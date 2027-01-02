@@ -78,7 +78,11 @@ namespace FeitianDesktop
         private long _lastTaskbarHwnd;
         private uint _lastTaskbarPid;
 
-        // Chang'e & Jade Rabbit special choreography state
+        // Chang'e & Jade Rabbit special choreography state (continuous multi-icon spree)
+        private readonly List<RealDesktopIcon> _rabbitSpreeTargets = new();
+        private int _rabbitSpreeIndex;
+        private int _rabbitSpreeHitCount;
+        private float _rabbitSegDuration = 0.50f;
         private Vector2 _rabbitStartPos;
         private Vector2 _rabbitImpactPos;
         private float _rabbitEscapeDirX = -1f;
@@ -593,7 +597,7 @@ namespace FeitianDesktop
         private void StepChoreography(float dt)
         {
             _phaseTimer += dt;
-            int restoreLimit = Mathf.Max(1, _cfg.AutoRestoreThreshold);
+            int restoreLimit = AppConfig.ComputeEffectiveBatchLimit(_cfg.AutoRestoreThreshold, _realIcons.Count);
             Vector2 prevPos = _fairyPos;
 
             switch (_phase)
@@ -651,8 +655,7 @@ namespace FeitianDesktop
                         int standingCount = 0;
                         for (int i = 0; i < _realIcons.Count; i++)
                             if (!_realIcons[i].IsKnockedDown) standingCount++;
-                        int effectiveLimit = IsJadeRabbitMode ? 1 : restoreLimit;
-                        bool reachedBatchLimit = _fallenBodies.Count >= effectiveLimit || (standingCount == 0 && _fallenBodies.Count > 0);
+                        bool reachedBatchLimit = _fallenBodies.Count >= restoreLimit || (standingCount == 0 && _fallenBodies.Count > 0);
                         if (reachedBatchLimit)
                         {
                             if (_autoRestoreCountdown < 0f)
@@ -706,8 +709,13 @@ namespace FeitianDesktop
                         _whipImpactFired = false;
                         if (IsJadeRabbitMode)
                         {
+                            if (_rabbitSpreeTargets.Count == 0 && _whipTargetIcon != null)
+                                _rabbitSpreeTargets.Add(_whipTargetIcon);
+                            _rabbitSpreeIndex = 0;
+                            _rabbitSpreeHitCount = 0;
                             _rabbitStartPos = _fairy2D.GetEmbraceChestScreenPos();
-                            _rabbitImpactPos = _whipTargetIcon.OriginalPos + new Vector2(24f, 24f);
+                            _rabbitImpactPos = _rabbitSpreeTargets[0].OriginalPos + new Vector2(24f, 24f);
+                            _rabbitSegDuration = ComputeRabbitHopDuration(_rabbitStartPos, _rabbitImpactPos, isFirstLeap: true);
                             _rabbitEscapeDirX = _rabbitImpactPos.X >= _rabbitStartPos.X ? 1f : -1f;
                         }
                         UpdateStatus();
@@ -722,34 +730,75 @@ namespace FeitianDesktop
 
                     if (IsJadeRabbitMode)
                     {
-                        const float leapDur = 0.56f;
-                        float t = Mathf.Clamp(_phaseTimer / leapDur, 0f, 1f);
-                        float arcH = Mathf.Clamp(Mathf.Abs(_rabbitImpactPos.X - _rabbitStartPos.X) * 0.24f, 75f, 165f);
+                        float t = Mathf.Clamp(_phaseTimer / Mathf.Max(0.18f, _rabbitSegDuration), 0f, 1f);
+                        float hopDist = _rabbitStartPos.DistanceTo(_rabbitImpactPos);
+                        float arcH = _rabbitSpreeIndex == 0
+                            ? Mathf.Clamp(hopDist * 0.24f, 70f, 160f)
+                            : Mathf.Clamp(hopDist * 0.22f, 48f, 132f);
                         Vector2 rPos = PhotorealFairy2D.ComputeParabolicLeap(_rabbitStartPos, _rabbitImpactPos, t, arcH);
-                        Vector2 rNext = PhotorealFairy2D.ComputeParabolicLeap(_rabbitStartPos, _rabbitImpactPos, Mathf.Min(1f, t + 0.03f), arcH);
+                        Vector2 rNext = PhotorealFairy2D.ComputeParabolicLeap(_rabbitStartPos, _rabbitImpactPos, Mathf.Min(1f, t + 0.04f), arcH);
                         Vector2 rVel = rNext - rPos;
                         bool rFaceRight = _rabbitImpactPos.X >= _rabbitStartPos.X;
                         float pitch = Mathf.Clamp(rVel.Y / Mathf.Max(8f, Mathf.Abs(rVel.X)) * 0.35f, -0.38f, 0.38f) * (rFaceRight ? 1f : -1f);
+                        float hopArcSin = Mathf.Sin(t * Mathf.Pi);
+                        float stretchX = 0.96f + hopArcSin * 0.16f;
+                        float stretchY = 1.05f - hopArcSin * 0.12f;
 
-                        _fairy2D.SetPose(FairyPoseKind.WhipStrike); // startled empty arms!
+                        _fairy2D.SetPose(FairyPoseKind.WhipStrike); // startled empty arms watching the rampaging rabbit!
                         _fairy2D.SetWhipRibbonState(false, Vector2.Zero, 0f);
-                        _fairy2D.SetRabbitSpriteState(true, rPos, rFaceRight, pitch, stretchX: 1.12f, stretchY: 0.92f, alpha: 1f);
+                        _fairy2D.SetRabbitSpriteState(true, rPos, rFaceRight, pitch, stretchX, stretchY, alpha: 1f);
+                        _fairyFaceRight = rPos.X > _fairyPos.X;
                         _fairyExtraTilt = ComputeGentleAimTilt(_fairyPos, rPos);
-                        _fairyPos = _fairyPos.Lerp(ClampFairyCenter(_fairyTargetPos + new Vector2(_fairyFaceRight ? -24f : 24f, -10f)), Mathf.Clamp(dt * 5.5f, 0f, 1f));
+                        _fairyPos = _fairyPos.Lerp(ClampFairyCenter(_fairyTargetPos + new Vector2(_fairyFaceRight ? -20f : 20f, -10f)), Mathf.Clamp(dt * 4.5f, 0f, 1f));
 
-                        if (!_whipImpactFired && t >= 0.88f)
+                        if (!_whipImpactFired && t >= 0.86f)
                         {
                             _whipImpactFired = true;
+                            var curIcon = (_rabbitSpreeIndex < _rabbitSpreeTargets.Count) ? _rabbitSpreeTargets[_rabbitSpreeIndex] : _whipTargetIcon;
                             Vector2 bumpDir = (_rabbitImpactPos - _rabbitStartPos).Normalized();
-                            KnockDownIcon(_whipTargetIcon, bumpDir * 310f + new Vector2(0f, -195f));
-                            _fairy2D.SpawnImpactBurst(_rabbitImpactPos);
+                            if (bumpDir.LengthSquared() < 0.01f) bumpDir = new Vector2(-1f, 0f);
+                            bool knocked = curIcon != null && !curIcon.IsKnockedDown &&
+                                KnockDownIcon(curIcon, bumpDir * 310f + new Vector2(0f, -195f));
+                            if (knocked)
+                            {
+                                _rabbitSpreeHitCount++;
+                                _fairy2D.SpawnImpactBurst(_rabbitImpactPos);
+                                UpdateStatus();
+                            }
+                            else
+                            {
+                                // Desktop blocked hide (e.g. Auto-Arrange/Align-to-Grid) — stop spree cleanly without spamming errors!
+                                _rabbitSpreeIndex = _rabbitSpreeTargets.Count;
+                            }
                         }
 
                         if (t >= 1f)
                         {
-                            _phase = ChoreoPhase.WhipRetract;
-                            _phaseTimer = 0f;
-                            UpdateStatus();
+                            _rabbitSpreeIndex++;
+                            while (_rabbitSpreeIndex < _rabbitSpreeTargets.Count &&
+                                   (_rabbitSpreeTargets[_rabbitSpreeIndex] == null || _rabbitSpreeTargets[_rabbitSpreeIndex].IsKnockedDown))
+                            {
+                                _rabbitSpreeIndex++;
+                            }
+
+                            if (_rabbitSpreeIndex < _rabbitSpreeTargets.Count)
+                            {
+                                // Seamless continuous dash directly into the next icon with ZERO pause!
+                                _rabbitStartPos = _rabbitImpactPos;
+                                _whipTargetIcon = _rabbitSpreeTargets[_rabbitSpreeIndex];
+                                _rabbitImpactPos = _whipTargetIcon.OriginalPos + new Vector2(24f, 24f);
+                                _rabbitSegDuration = ComputeRabbitHopDuration(_rabbitStartPos, _rabbitImpactPos, isFirstLeap: false);
+                                _phaseTimer = 0f;
+                                _whipImpactFired = false;
+                            }
+                            else
+                            {
+                                Vector2 canvas = GetEffectiveCanvasSize();
+                                _rabbitEscapeDirX = _rabbitImpactPos.X < canvas.X * 0.5f ? -1f : 1f;
+                                _phase = ChoreoPhase.WhipRetract;
+                                _phaseTimer = 0f;
+                                UpdateStatus();
+                            }
                         }
                         break;
                     }
@@ -1108,25 +1157,74 @@ namespace FeitianDesktop
 
             // 每次出招前实时向 Windows SysListView32 校对目标图标的最新索引与坐标，
             // 即使用户刚拖拽过桌面快捷方式或增删图标，也能精准打落并准确放回新位置！
+            _rabbitSpreeTargets.Clear();
+            _rabbitSpreeIndex = 0;
+            _rabbitSpreeHitCount = 0;
+
             RealDesktopIcon picked = null;
             bool needBackgroundRescan = false;
-            int maxTries = Math.Min(6, standing.Count);
-            for (int t = 0; t < maxTries; t++)
+
+            if (IsJadeRabbitMode)
             {
-                int idx = (int)(GD.Randi() % standing.Count);
-                var cand = standing[idx];
-                standing.RemoveAt(idx);
-                if (_desktop.RefreshSingleIconLivePosition(cand, _monitorRect))
+                // 按控制台「最多打落数量」(上限 8 个；若桌面不足则有几个打落几个) 一次性规划玉兔连续奔跑撞落路径！
+                int maxBatch = AppConfig.ComputeEffectiveBatchLimit(_cfg.AutoRestoreThreshold, _realIcons.Count);
+                int desiredBatch = Math.Max(1, maxBatch - _fallenBodies.Count);
+                var verified = new List<RealDesktopIcon>();
+                int attemptsLimit = standing.Count;
+                for (int t = 0; t < attemptsLimit && verified.Count < desiredBatch; t++)
                 {
-                    picked = cand;
-                    break;
+                    int idx = (int)(GD.Randi() % standing.Count);
+                    var cand = standing[idx];
+                    standing.RemoveAt(idx);
+                    if (_desktop.RefreshSingleIconLivePosition(cand, _monitorRect))
+                        verified.Add(cand);
+                    else
+                        needBackgroundRescan = true;
                 }
-                needBackgroundRescan = true;
+
+                if (verified.Count > 0)
+                {
+                    // Pick first icon, then chain remaining icons via nearest-neighbor so the Jade Rabbit runs smoothly from icon to icon!
+                    picked = verified[0];
+                    _rabbitSpreeTargets.Add(picked);
+                    if (verified.Count > 1)
+                    {
+                        var remaining = verified.GetRange(1, verified.Count - 1);
+                        var pts = new List<Vector2>(remaining.Count);
+                        for (int i = 0; i < remaining.Count; i++)
+                            pts.Add(remaining[i].OriginalPos + new Vector2(24f, 24f));
+                        var order = PhotorealFairy2D.OrderIndicesByNearestNeighbor(picked.OriginalPos + new Vector2(24f, 24f), pts, remaining.Count);
+                        foreach (int oi in order)
+                            _rabbitSpreeTargets.Add(remaining[oi]);
+                    }
+                }
+            }
+            else
+            {
+                int maxTries = Math.Min(6, standing.Count);
+                for (int t = 0; t < maxTries; t++)
+                {
+                    int idx = (int)(GD.Randi() % standing.Count);
+                    var cand = standing[idx];
+                    standing.RemoveAt(idx);
+                    if (_desktop.RefreshSingleIconLivePosition(cand, _monitorRect))
+                    {
+                        picked = cand;
+                        break;
+                    }
+                    needBackgroundRescan = true;
+                }
             }
 
             if (needBackgroundRescan && !_iconScanInFlight)
                 StartAsyncDesktopIconsScan();
-            if (picked == null) return;
+            if (picked == null)
+            {
+                // If desktop had fewer remaining valid icons than configured limit, immediately recover any already-fallen icons!
+                if (_fallenBodies.Count > 0)
+                    StartSequentialPickup();
+                return;
+            }
 
             _whipTargetIcon = picked;
             Vector2 iconCenter = _whipTargetIcon.OriginalPos + new Vector2(24f, 24f);
@@ -1186,6 +1284,14 @@ namespace FeitianDesktop
             UpdateStatus();
         }
 
+        private static float ComputeRabbitHopDuration(Vector2 from, Vector2 to, bool isFirstLeap)
+        {
+            float dist = from.DistanceTo(to);
+            return isFirstLeap
+                ? Mathf.Clamp(0.36f + dist / 1800f, 0.42f, 0.62f)
+                : Mathf.Clamp(0.20f + dist / 1650f, 0.24f, 0.46f);
+        }
+
         private void ResetToIdle()
         {
             ReleaseCarriedPickupTarget();
@@ -1195,6 +1301,9 @@ namespace FeitianDesktop
             _phaseTimer = 0f;
             _patrolTimer = 0f;
             _whipTargetIcon = null;
+            _rabbitSpreeTargets.Clear();
+            _rabbitSpreeIndex = 0;
+            _rabbitSpreeHitCount = 0;
             _fairy2D?.SetPose(FairyPoseKind.Idle);
             _fairy2D?.SetWhipRibbonState(false, Vector2.Zero, 0f);
             _fairy2D?.SetPickupTether(false, Vector2.Zero);
@@ -1203,7 +1312,7 @@ namespace FeitianDesktop
             UpdateStatus();
         }
 
-        private void KnockDownIcon(RealDesktopIcon icon, Vector2 initialVel)
+        private bool KnockDownIcon(RealDesktopIcon icon, Vector2 initialVel)
         {
             if (!_desktop.HideRealIconAndVerifyEmpty(icon, _monitorRect))
             {
@@ -1212,7 +1321,7 @@ namespace FeitianDesktop
                     : _desktop.LastDesktopError;
                 _trayConsole.SetDesktopWarning(_lastWarningHint);
                 UpdateStatus();
-                return;
+                return false;
             }
             _lastWarningHint = "";
             _trayConsole.SetDesktopWarning("");
@@ -1241,6 +1350,7 @@ namespace FeitianDesktop
             };
             _fallenBodies.Add(body);
             UpdateStatus();
+            return true;
         }
 
         private void WakeUpImmediately(float seconds)
@@ -1412,7 +1522,9 @@ namespace FeitianDesktop
                 {
                     ChoreoPhase.IdleHover => _rabbitReturnTimer >= 0f ? "玉兔蹦回怀中~" : "怀抱玉兔·凌空轻悬",
                     ChoreoPhase.WhipPositioning => "玉兔蓄势待跃",
-                    ChoreoPhase.WhipExtend => "玉兔跃出撞落快捷方式",
+                    ChoreoPhase.WhipExtend => _rabbitSpreeTargets.Count > 1
+                        ? $"玉兔连续撞落 ({_rabbitSpreeHitCount}/{_rabbitSpreeTargets.Count})"
+                        : "玉兔跃出撞落快捷方式",
                     ChoreoPhase.WhipRetract => "玉兔撒欢跑没影了~",
                     ChoreoPhase.WhipOopsReaction => "不好意思四处偷看...",
                     ChoreoPhase.PickupFlyToIcon or ChoreoPhase.PickupGrabPause => "趁没人赶快跑去捡起",
@@ -1434,7 +1546,7 @@ namespace FeitianDesktop
         private void UpdateStatus()
         {
             string state = _isHidden ? "已隐藏" : (_isOccludedSleeping ? "遮挡休眠(12fps)" : (_isPaused ? "已暂停" : PhaseDisplayName()));
-            int limit = Mathf.Max(1, _cfg.AutoRestoreThreshold);
+            int limit = AppConfig.ComputeEffectiveBatchLimit(_cfg.AutoRestoreThreshold, _realIcons.Count);
             string restoreHint = _autoRestoreCountdown >= 0f ? " (即将亲手捡回)" : "";
             string extra = string.IsNullOrEmpty(_lastWarningHint) ? "" : $"\n提示: {_lastWarningHint}";
             _trayConsole.SetStatus($"状态: {state} | 显示器: {_monitorRect.Size.X}x{_monitorRect.Size.Y} | 图标: {_realIcons.Count} | 掉落: {_fallenBodies.Count}/{limit}{restoreHint}{extra}");

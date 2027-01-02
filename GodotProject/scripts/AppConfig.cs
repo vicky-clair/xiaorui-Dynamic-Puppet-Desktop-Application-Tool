@@ -35,6 +35,8 @@ namespace FeitianDesktop
     {
         /// <summary>当前配置数据结构版本号，用于后续平滑迁移。</summary>
         public const int CurrentSchemaVersion = 1;
+        /// <summary>单轮最多允许打落的桌面图标数量上限（桌面不足时按实际数量打落并立即拾取恢复）。</summary>
+        public const int MaxAutoRestoreThreshold = 8;
         public int SchemaVersion { get; set; } = CurrentSchemaVersion;
 
         // ===== 全局快捷键配置 =====
@@ -99,7 +101,7 @@ namespace FeitianDesktop
             if (FairySizePreset != "small" && FairySizePreset != "medium" && FairySizePreset != "large")
                 FairySizePreset = "medium";
             if (SlideshowIntervalSec < 10) SlideshowIntervalSec = 60;
-            AutoRestoreThreshold = Math.Clamp(AutoRestoreThreshold, 1, 20);
+            AutoRestoreThreshold = Math.Clamp(AutoRestoreThreshold, 1, MaxAutoRestoreThreshold);
             if (float.IsNaN(RestoreWaitSeconds) || float.IsInfinity(RestoreWaitSeconds)) RestoreWaitSeconds = 3.5f;
             RestoreWaitSeconds = Math.Clamp(RestoreWaitSeconds, 1.0f, 30.0f);
             if (float.IsNaN(MusicVolumeLinear) || float.IsInfinity(MusicVolumeLinear)) MusicVolumeLinear = 0.65f;
@@ -134,6 +136,16 @@ namespace FeitianDesktop
             def.Sanitize();
             def.Save();
             return def;
+        }
+
+        /// <summary>
+        /// 计算本轮实际需要打落的图标数量：严格受限于最多 8 个；若桌面可用图标不足，则有几个打落几个。
+        /// </summary>
+        public static int ComputeEffectiveBatchLimit(int configuredThreshold, int totalAvailableIcons)
+        {
+            int capped = Math.Clamp(configuredThreshold, 1, MaxAutoRestoreThreshold);
+            if (totalAvailableIcons <= 0) return capped;
+            return Math.Min(capped, totalAvailableIcons);
         }
 
         public static string NormalizePath(string p)

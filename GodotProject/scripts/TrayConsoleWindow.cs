@@ -239,7 +239,7 @@ namespace FeitianDesktop
             _skinMgr = skinMgr;
             _wallpaperMgr = wallpaperMgr;
             _theme = FindTheme(_cfg.UiThemeId);
-            _stateBatchLimit = Mathf.Max(1, _cfg.AutoRestoreThreshold);
+            _stateBatchLimit = Math.Clamp(_cfg.AutoRestoreThreshold, 1, AppConfig.MaxAutoRestoreThreshold);
             _lastMusicStatus = string.IsNullOrEmpty(_cfg.MusicFilePath) ? "当前未加载音乐" : Path.GetFileName(_cfg.MusicFilePath);
 
             BuildSystemTray();
@@ -1260,20 +1260,22 @@ namespace FeitianDesktop
             batchRow.AddChild(cbPatrol);
 
             batchRow.AddChild(new Control { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill });
-            batchRow.AddChild(MakeLabel("打落几个后自动捡回：", 13, _theme.TextMuted));
+            batchRow.AddChild(MakeLabel("打落几个后捡回(最多8)：", 13, _theme.TextMuted));
             var spinBatch = new SpinBox
             {
-                MinValue = 1, MaxValue = 20, Step = 1,
-                Value = Mathf.Clamp(_cfg.AutoRestoreThreshold, 1, 20),
+                MinValue = 1, MaxValue = AppConfig.MaxAutoRestoreThreshold, Step = 1,
+                Value = Mathf.Clamp(_cfg.AutoRestoreThreshold, 1, AppConfig.MaxAutoRestoreThreshold),
+                TooltipText = "单轮最多打落 8 个桌面图标；若桌面不足此数量，将有几个打落几个后立即拾取恢复",
                 CustomMinimumSize = new Vector2(74, 30)
             };
             spinBatch.ValueChanged += v =>
             {
-                _cfg.AutoRestoreThreshold = (int)v;
-                _stateBatchLimit = (int)v;
+                int val = Math.Clamp((int)v, 1, AppConfig.MaxAutoRestoreThreshold);
+                _cfg.AutoRestoreThreshold = val;
+                _stateBatchLimit = val;
                 _cfg.Save();
                 RefreshHeroHeader();
-                ShowToast($"✓ 已设置每打落 {(int)v} 个图标后自动亲手捡回");
+                ShowToast($"✓ 已设置单轮最多打落 {val} 个（不足则全部打落后立即拾取恢复）");
             };
             batchRow.AddChild(spinBatch);
 

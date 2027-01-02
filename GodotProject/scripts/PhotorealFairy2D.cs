@@ -377,6 +377,39 @@ namespace FeitianDesktop
         }
 
         /// <summary>
+        /// Orders up to maxCount target indices into a smooth nearest-neighbor continuous running path
+        /// starting from startPos so the Jade Rabbit dashes naturally from shortcut to shortcut.
+        /// </summary>
+        public static List<int> OrderIndicesByNearestNeighbor(Vector2 startPos, IReadOnlyList<Vector2> points, int maxCount)
+        {
+            var route = new List<int>();
+            if (points == null || points.Count == 0 || maxCount <= 0) return route;
+            int limit = Math.Min(maxCount, points.Count);
+            bool[] used = new bool[points.Count];
+            Vector2 cur = startPos;
+            for (int step = 0; step < limit; step++)
+            {
+                int bestIdx = -1;
+                float bestDistSq = float.MaxValue;
+                for (int i = 0; i < points.Count; i++)
+                {
+                    if (used[i]) continue;
+                    float dSq = cur.DistanceSquaredTo(points[i]);
+                    if (dSq < bestDistSq)
+                    {
+                        bestDistSq = dSq;
+                        bestIdx = i;
+                    }
+                }
+                if (bestIdx < 0) break;
+                used[bestIdx] = true;
+                route.Add(bestIdx);
+                cur = points[bestIdx];
+            }
+            return route;
+        }
+
+        /// <summary>
         /// Screen-space position of Chang'e's arms where the Jade Rabbit leaps out from and hops back into.
         /// </summary>
         public Vector2 GetEmbraceChestScreenPos()

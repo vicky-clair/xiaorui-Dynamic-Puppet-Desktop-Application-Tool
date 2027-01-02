@@ -44,7 +44,7 @@ namespace FeitianDesktopFairy.Tests
             Assert.NotNull(cfg.TogglePause);
             Assert.NotNull(cfg.TriggerSweep);
             Assert.Equal(60, cfg.SlideshowIntervalSec);
-            Assert.Equal(20, cfg.AutoRestoreThreshold);
+            Assert.Equal(AppConfig.MaxAutoRestoreThreshold, cfg.AutoRestoreThreshold);
             Assert.Equal(3.5f, cfg.RestoreWaitSeconds);
             Assert.Equal(1.0f, cfg.MusicVolumeLinear);
             Assert.Equal("cloud_blue", cfg.UiThemeId);
@@ -233,6 +233,31 @@ namespace FeitianDesktopFairy.Tests
             Assert.Equal(380f, pMid.Y, 1);
             Assert.Equal(end.X, p1.X, 1);
             Assert.Equal(end.Y, p1.Y, 1);
+        }
+
+        [Fact]
+        public void PhotorealFairy2D_OrderIndicesByNearestNeighbor_BuildsContinuousSpreeRoute()
+        {
+            var pts = new[]
+            {
+                new Godot.Vector2(800f, 400f), // idx 0 (far)
+                new Godot.Vector2(150f, 120f), // idx 1 (closest to start)
+                new Godot.Vector2(240f, 200f), // idx 2 (next closest)
+                new Godot.Vector2(360f, 260f), // idx 3 (third)
+            };
+
+            var route = PhotorealFairy2D.OrderIndicesByNearestNeighbor(new Godot.Vector2(100f, 100f), pts, 3);
+            Assert.Equal(new[] { 1, 2, 3 }, route);
+        }
+
+        [Fact]
+        public void AppConfig_ComputeEffectiveBatchLimit_CapsAtEightAndUsesAvailableWhenFewer()
+        {
+            Assert.Equal(8, AppConfig.ComputeEffectiveBatchLimit(99, 25));
+            Assert.Equal(8, AppConfig.ComputeEffectiveBatchLimit(8, 12));
+            Assert.Equal(3, AppConfig.ComputeEffectiveBatchLimit(8, 3));
+            Assert.Equal(1, AppConfig.ComputeEffectiveBatchLimit(0, 5));
+            Assert.Equal(8, AppConfig.ComputeEffectiveBatchLimit(8, 0));
         }
     }
 }
